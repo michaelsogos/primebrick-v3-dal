@@ -426,6 +426,18 @@ is available here.
 |-----------|------|-------------|
 | options | `FindOptions` |  |
 
+#### `DomainService.checkExists(conditions): Promise<boolean>`
+
+`checkExists` — wire-shaped unique probe backing the derived
+ `GET check-exists` route: conditions arrive as list filters
+ (`{field, op, value}` — already group-validated upstream by the
+ SDK route), translate through the SAME list-filter machinery and
+ probe `SELECT EXISTS` alive-by-default. Never a count, never a row.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| conditions | `ListFilterCondition[]` |  |
+
 #### `DomainService.query(fields, options): Promise<TResult[]>`
 
 `query` — the single named internal door for code-authored reads the
@@ -1391,6 +1403,18 @@ is available here.
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | options | `FindOptions` |  |
+
+#### `SequencesService.checkExists(conditions): Promise<boolean>`
+
+`checkExists` — wire-shaped unique probe backing the derived
+ `GET check-exists` route: conditions arrive as list filters
+ (`{field, op, value}` — already group-validated upstream by the
+ SDK route), translate through the SAME list-filter machinery and
+ probe `SELECT EXISTS` alive-by-default. Never a count, never a row.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| conditions | `ListFilterCondition[]` |  |
 
 #### `SequencesService.query(fields, options): Promise<TResult[]>`
 

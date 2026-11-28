@@ -161,6 +161,9 @@ export abstract class DomainService<TEntity extends Record<string, unknown>>
   exists(options?: import("../types/types.js").FindOptions): Promise<boolean> {
     return this.svc.exists(options);
   }
+  checkExists(conditions: import("../query/list-filters.js").ListFilterCondition[]): Promise<boolean> {
+    return this.svc.checkExists(conditions);
+  }
   query<TResult = TEntity>(
     fields?: import("../query/dsl.js").FieldProjector[] | null,
     options?: import("../types/types.js").FindOptions,

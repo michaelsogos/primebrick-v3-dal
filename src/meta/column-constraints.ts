@@ -235,6 +235,12 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
             `the flag is derived from the entity class (@SequenceField binding); never declared by hand`,
         );
       }
+      if (col.uniques !== undefined) {
+        throw new Error(
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors uniques — ` +
+            `unique-group membership is derived from the entity class (@Unique / @UniqueIndex); never declared by hand`,
+        );
+      }
       // `@Ref` on the class owns the ref contract — authored `ref` is
       // always drift; authored `type` may only restate the required
       // "ref" literal (system columns must declare the derived type),
@@ -826,8 +832,126 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       kind: "calculated",
     });
   }
+  projectUniqueGroups(columns, meta, persistence);
   enforceIdentityColumnContract(columns, meta, persistence, relation);
   return { ...meta, columns };
+}
+
+/**
+ * Flat equality-literal AND parser — the mechanically reproducible
+ * partial-index predicate vocabulary. Returns the predicate column keys
+ * when `where` is a pure conjunction of `<col> = <literal>` terms
+ * (boolean/numeric/single-quoted-string literals), `null` for anything
+ * richer (ranges, functions, IS NULL, OR, …) — those stay authored
+ * `remote_check` territory because applicability against prospective
+ * values cannot be evaluated mechanically. Conservative by design: any
+ * parse ambiguity (e.g. `AND` inside a string literal) degrades to
+ * `null`, never to a wrong answer.
+ */
+function parseEqualityLiteralWhere(where: string, physicalKeys: Set<string>): string[] | null {
+  const terms = where.split(/\s+and\s+/i);
+  if (terms.length === 0) return null;
+  const cols: string[] = [];
+  for (const t of terms) {
+    const m = /^\s*\(?\s*([a-z_][a-z0-9_]*)\s*=\s*(true|false|-?\d+(?:\.\d+)?|'(?:[^']|'')*')\s*\)?\s*$/i.exec(t);
+    if (!m) return null;
+    const colKey = m[1]!.toLowerCase();
+    if (!physicalKeys.has(colKey)) return null;
+    cols.push(colKey);
+  }
+  return cols;
+}
+
+/**
+ * `uniques` served projection — see the `MetaColumn.uniques` contract in
+ * `@primebrick/core`. Groups derive from the entity class: bare `@Unique()`
+ * → `solo:<column>`, named memberships → the `@UniqueIndex` name. A group
+ * is projected only when mechanically checkable end-to-end (all members
+ * AND predicate columns served, predicate reproducible); otherwise it is
+ * dropped from every carrier — a partial filter set would answer false
+ * availability. Equality-literal predicate columns carry the key too:
+ * they join the resolver exactly like composite members.
+ */
+function projectUniqueGroups(
+  columns: MetaColumn[],
+  meta: { uid?: string },
+  persistence: EntityPersistenceMeta,
+): void {
+  const servedKeys = new Set(columns.map((c) => c.key));
+  const physicalKeys = new Set(Object.keys(persistence.columns));
+  const specByName = new Map((persistence.uniqueIndexes ?? []).map((s) => [s.name, s]));
+
+  // group name → member column keys (physical)
+  const groups = new Map<string, Set<string>>();
+  for (const [key, phys] of Object.entries(persistence.columns)) {
+    const named = phys.uniques ?? [];
+    if (phys.isUnique === true && named.length === 0) {
+      // bare @Unique() — the uid's own uniqueness never enters the
+      // autowire surface (identity is never availability-checked).
+      if (key !== meta.uid) {
+        groups.set(`solo:${key}`, new Set([key]));
+      }
+    }
+    for (const u of named) {
+      if (!groups.has(u.name)) groups.set(u.name, new Set());
+      groups.get(u.name)!.add(key);
+    }
+  }
+  if (groups.size === 0) return;
+
+  // column key → accumulated group keys
+  const carriers = new Map<string, Set<string>>();
+  const droppedHidden: string[] = [];
+  const deletable = Object.values(persistence.columns).some(
+    (c) => c.deletableType === DeletableFieldType.DELETED_AT,
+  );
+  for (const [name, members] of groups) {
+    const spec = specByName.get(name);
+    // Probe-semantics match: the derived route probes with the DAL's
+    // native alive-by-default semantics. `aliveOnly` DEFAULTING on (or
+    // explicitly true) is coherent — the prospective row is alive by
+    // definition. An explicit `aliveOnly:false` on a Deletable entity
+    // makes the index cover tombstones, which the probe can never
+    // reproduce — that group stays authored remote_check territory.
+    if (deletable && spec?.aliveOnly === false) continue;
+    let predicateCols: string[] = [];
+    if (spec?.where !== undefined) {
+      const parsed = parseEqualityLiteralWhere(spec.where, physicalKeys);
+      if (parsed === null) continue; // complex predicate — authored territory
+      predicateCols = parsed;
+    }
+    const participants = new Set([...members, ...predicateCols]);
+    const missing = [...participants].filter((k) => !servedKeys.has(k));
+    if (missing.length > 0) {
+      droppedHidden.push(`${name} (unserved: ${missing.join(", ")})`);
+      continue;
+    }
+    for (const key of participants) {
+      if (!carriers.has(key)) carriers.set(key, new Set());
+      carriers.get(key)!.add(name);
+    }
+  }
+  if (droppedHidden.length > 0) {
+    logger.warn(
+      `withColumnConstraints[${persistence.entityClassName}]: unique group(s) dropped from the served contract — ` +
+        `${droppedHidden.join("; ")}. We suggest to not hide unique columns: the async input validation can't operate ` +
+        `when a member never reaches the form (the BE constraint still enforces — this is the UX surface only)`,
+    );
+  }
+
+  for (let i = 0; i < columns.length; i++) {
+    const col = columns[i]!;
+    const keys = carriers.get(col.key);
+    if (keys === undefined || keys.size === 0) continue;
+    if (col.remote_check !== undefined) {
+      throw new Error(
+        `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors remote_check but the entity class ` +
+          `already derives unique group(s) ${[...keys].join(", ")} for it — a mechanically checkable group needs no authored ` +
+          `override; drop remote_check (or hide a member if the authored probe is genuinely richer)`,
+      );
+    }
+    columns[i] = { ...col, uniques: [...keys].sort() };
+  }
 }
 
 /**

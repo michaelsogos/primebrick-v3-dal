@@ -289,6 +289,12 @@ export interface EntityService<TEntity> {
   /** `exists` — boolean existence probe (`SELECT EXISTS(SELECT 1 …)`):
    *  the cheap "does it exist" door — no row materialized, no dto. */
   exists(options?: FindOptions): Promise<boolean>;
+  /** `checkExists` — wire-shaped unique probe backing the derived
+   *  `GET check-exists` route: conditions arrive as list filters
+   *  (`{field, op, value}` — already group-validated upstream by the
+   *  SDK route), translate through the SAME list-filter machinery and
+   *  probe `SELECT EXISTS` alive-by-default. Never a count, never a row. */
+  checkExists(conditions: ListFilterCondition[]): Promise<boolean>;
   create(body: Record<string, unknown>, tx?: Repository): Promise<TEntity>;
   update(
     uuid: string,
@@ -985,6 +991,20 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
 
     exists(options) {
       return repo.exists(cfg.entity, options ?? {});
+    },
+
+    async checkExists(conditions) {
+      const exprs = translateFilterConditions(cfg.entity, conditions, {
+        allowedFields: new Set(
+          Object.values(getEntityPersistenceMeta(cfg.entity).columns).map((c) => c.propertyKey),
+        ),
+      });
+      if (!exprs) {
+        throw new ValidationError(
+          "checkExists requires at least one filter condition — the upstream route validates group membership",
+        );
+      }
+      return repo.exists(cfg.entity, { filters: exprs });
     },
 
     async create(body, tx) {
