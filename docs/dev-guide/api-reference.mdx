@@ -4943,7 +4943,7 @@ Override SQL name / `pgType` / `nullable` only; otherwise the property is alread
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| col | `{ propertyKey: string; sqlName: string; isKey: boolean; isUnique: boolean; uniques: { name: string; order: number }[]; nullable: boolean; nullableAuthored: boolean; pgType: string; jsType: JsType; defaultSql: string; length: number; precision: number; scale: number; inferredPgType: string; usePostgresIdentity: boolean; isAuditable: boolean; auditableType: AuditableFieldType; isDeletable: boolean; deletableType: DeletableFieldType; isSynchronizable: boolean; synchronizableType: SynchronizableFieldType; isClone: boolean; cloneType: CloneFieldType; refEntity: string; seqBound: SequenceBound; castInJoin: string; isPartition: boolean; partitionOpts: PartitionOptions; isRetention: boolean; retentionOpts: { duration: string } }` |  |
+| col | `{ propertyKey: string; sqlName: string; isKey: boolean; isUnique: boolean; uniques: { name: string; order: number }[]; nullable: boolean; nullableAuthored: boolean; pgType: string; jsType: JsType; defaultSql: string; length: number; precision: number; scale: number; inferredPgType: string; usePostgresIdentity: boolean; isAuditable: boolean; auditableType: AuditableFieldType; isDeletable: boolean; deletableType: DeletableFieldType; isSynchronizable: boolean; synchronizableType: SynchronizableFieldType; isClone: boolean; cloneType: CloneFieldType; refEntity: string; seqBound: SequenceBound; ianaOf: string; writeOnce: boolean; castInJoin: string; isPartition: boolean; partitionOpts: PartitionOptions; isRetention: boolean; retentionOpts: { duration: string } }` |  |
 
 ### `columnSchemaLeaf(col): { type: string \| string[]; format: string; enum: string[] }`
 
@@ -5534,6 +5534,30 @@ bare numeric string), `vector` → `Vector`.
 |-----------|------|-------------|
 | instance | `T` |  |
 | meta | `EntityPersistenceMeta` |  |
+
+### `IanaOf(instantField): PropertyDecorator`
+
+Marks a plain text/varchar column as the IANA-zone partner of the named
+ instant column — `@IanaOf("onboarding_at")` on `onboarding_time_zone`.
+ The pair shares ONE widget (the datetime wheel picker): the user picks a
+ wall-clock time in a known zone and the write carries BOTH columns
+ atomically — the UTC instant into the partner, the zone id here.
+
+ The class owns the binding: the partner's served meta derives
+ `datetime_iana_toggle` from this declaration and hand-authoring the
+ toggle is a construction error. A datetime column WITHOUT an IANA
+ partner is simply UTC on the wire — never browser-zone.
+
+ Accepted shape (positive form): a physical, business-owned text/varchar
+ column — not a key, not a ref, not a partition/retention/audit/deletable/
+ synchronizable/clone facet, not sequence-bound — whose partner is a
+ `timestamptz` instant column on the same entity. One IANA partner per
+ instant. Anything outside that shape is a boot error at declaration or
+ resolution time, never a runtime surprise.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| instantField | `string` |  |
 
 ### `Index(spec): ClassDecorator`
 
@@ -7163,5 +7187,23 @@ Write manifest (used by compare/sign tooling).
 |-----------|------|-------------|
 | manifestPath | `string` |  |
 | manifest | `PatchManifest` |  |
+
+### `WriteOnce(): PropertyDecorator`
+
+Marks a plain business column as write-once — settable while EMPTY,
+ frozen once set, forever. Lifecycle is the value's own nature: there is
+ no correction path and permission-based edit rights (field security) are
+ a different concept never conflated with it.
+
+ The class owns the lifecycle: the served `write_once` derives from this
+ declaration and hand-authoring it is a construction error. Composition:
+ `immutable` is stricter (frozen after create even when empty) — declaring
+ both is contradictory and rejected at meta construction.
+
+ Accepted shape (positive form): a physical, business-owned column — not
+ a key, not a partition/retention/audit/deletable/synchronizable/clone
+ facet, not sequence-bound (server-owned values have no user write-once
+ lifecycle). On an `@IanaOf` pair the freeze is atomic on the pair: once
+ the instant is first written both columns freeze.
 
 <!-- END -->
