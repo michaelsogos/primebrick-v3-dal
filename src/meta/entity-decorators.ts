@@ -218,6 +218,11 @@ type ColumnRegistration = {
    *  logic). The binding's default sequence code is NEVER authored here —
    *  it derives as `<table>.<field>` at persistence-meta resolution. */
   seqBound?: SequenceDecl;
+  /** `@IanaOf("instantProp")` — the column persists the IANA zone id of the
+   *  instant stored in the named partner column. The pair is coordinated
+   *  by ONE widget and the binding derives the served
+   *  `datetime_iana_toggle` on the partner column. */
+  ianaOf?: string;
 };
 
 /**
@@ -897,6 +902,37 @@ export function SequenceField(decl: SequenceDecl): PropertyDecorator {
   };
 }
 
+/** Marks a plain text/varchar column as the IANA-zone partner of the named
+ *  instant column — `@IanaOf("onboarding_at")` on `onboarding_time_zone`.
+ *  The pair shares ONE widget (the datetime wheel picker): the user picks a
+ *  wall-clock time in a known zone and the write carries BOTH columns
+ *  atomically — the UTC instant into the partner, the zone id here.
+ *
+ *  The class owns the binding: the partner's served meta derives
+ *  `datetime_iana_toggle` from this declaration and hand-authoring the
+ *  toggle is a construction error. A datetime column WITHOUT an IANA
+ *  partner is simply UTC on the wire — never browser-zone.
+ *
+ *  Accepted shape (positive form): a physical, business-owned text/varchar
+ *  column — not a key, not a ref, not a partition/retention/audit/deletable/
+ *  synchronizable/clone facet, not sequence-bound — whose partner is a
+ *  `timestamptz` instant column on the same entity. One IANA partner per
+ *  instant. Anything outside that shape is a boot error at declaration or
+ *  resolution time, never a runtime surprise. */
+export function IanaOf(instantField: string): PropertyDecorator {
+  return function (target: object, propertyKey: string | symbol) {
+    const ctor = (target as { constructor: Function }).constructor;
+    const where = `${ctor.name}.${String(propertyKey)}`;
+    if (typeof instantField !== "string" || instantField.trim() === "") {
+      throw new TypeError(`${where}: @IanaOf requires the instant partner property name`);
+    }
+    if (instantField === String(propertyKey)) {
+      throw new TypeError(`${where}: @IanaOf cannot bind the column to itself`);
+    }
+    touchColumn(ctor, propertyKey).ianaOf = instantField;
+  };
+}
+
 /** Marks an entity as having an audit trail table.
  *  `options.retention` overrides the audit-table retention window —
  *  default `"12 months"` (audit is a bounded operational cost, not an
@@ -1300,6 +1336,10 @@ export type EntityPersistenceMeta = {
       /** `@SequenceField` — resolved binding: authored decl + derived
        *  default code `<table>.<field>`. */
       seqBound?: SequenceBound;
+      /** `@IanaOf` — the instant partner column (sqlName) this zone column
+       *  binds to. Derives `datetime_iana_toggle` on the partner's served
+       *  meta; the class owns the binding. */
+      ianaOf?: string;
       castInJoin?: string;
       /** `@Partition()` — RANGE partition key marker + options. */
       isPartition?: boolean;
@@ -1530,6 +1570,69 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
     if (reg.isRetention !== undefined) entry.isRetention = reg.isRetention;
     if (reg.retentionOpts !== undefined) entry.retentionOpts = reg.retentionOpts;
     columns[reg.sqlName] = entry;
+  }
+
+  // ── @IanaOf resolution — the binding is class-internal, so validation
+  //    runs against the fully resolved column map (declaration-order free).
+  //    Positive form: a plain business text/varchar column whose partner is
+  //    a timestamptz instant column of the same entity; one zone partner
+  //    per instant. */
+  const ianaBoundInstants = new Map<string, string>();
+  for (const [propKey, reg] of colMap) {
+    if (reg.ianaOf === undefined) continue;
+    const propertyKey = String(propKey);
+    const where = `${entityClassName}.${propertyKey}`;
+    const entry = columns[reg.sqlName];
+    if (reg.seqBound !== undefined) {
+      throw new TypeError(
+        `${where}: @IanaOf cannot combine with @SequenceField — ` +
+          `a column is either sequence-generated or a user-picked zone, never both`,
+      );
+    }
+    const facet = reg.refEntity !== undefined ? "ref"
+      : reg.foreignKey !== undefined ? "foreignKey"
+      : reg.isKey ? "key"
+      : reg.isPartition ? "partition"
+      : reg.isRetention ? "retention"
+      : reg.isAuditable ? "auditable"
+      : reg.isDeletable ? "deletable"
+      : reg.isSynchronizable ? "synchronizable"
+      : reg.isClone ? "clone"
+      : undefined;
+    if (facet !== undefined) {
+      throw new TypeError(
+        `${where}: @IanaOf on a ${facet} column — ` +
+          `iana-partner columns are plain business text columns`,
+      );
+    }
+    if (entry.inferredPgType !== "text" && !entry.inferredPgType.startsWith("varchar")) {
+      throw new TypeError(
+        `${where}: @IanaOf requires text/varchar storage, got "${entry.inferredPgType}"`,
+      );
+    }
+    const partnerReg = colMap.get(reg.ianaOf);
+    if (partnerReg === undefined) {
+      throw new TypeError(
+        `${where}: @IanaOf("${reg.ianaOf}") names no column on the entity class — ` +
+          `the partner is referenced by its class property name`,
+      );
+    }
+    const partnerEntry = columns[partnerReg.sqlName];
+    if (!partnerEntry.inferredPgType.startsWith("timestamptz")) {
+      throw new TypeError(
+        `${where}: @IanaOf partner "${reg.ianaOf}" must be a timestamptz instant column, ` +
+          `got "${partnerEntry.inferredPgType}" — a wall-clock pick resolves to a UTC instant`,
+      );
+    }
+    const existing = ianaBoundInstants.get(partnerReg.sqlName);
+    if (existing !== undefined) {
+      throw new TypeError(
+        `${where}: instant column "${partnerReg.sqlName}" is already bound to IANA column "${existing}" — ` +
+          `one zone partner per instant`,
+      );
+    }
+    ianaBoundInstants.set(partnerReg.sqlName, reg.sqlName);
+    entry.ianaOf = partnerReg.sqlName;
   }
 
   // ── @Calculated resolution — projections, never physical columns ──────

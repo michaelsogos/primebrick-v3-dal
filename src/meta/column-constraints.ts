@@ -121,6 +121,14 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
   // reaches the FE (table, picker, filters, forms).
   const hiddenKeys = new Set(meta.columns.filter((c) => c.hidden === true).map((c) => c.key));
 
+  // `@IanaOf` class bindings — instant sqlName → zone sqlName. The served
+  // `datetime_iana_toggle` derives on the instant column from this map;
+  // hand-authoring the toggle anywhere is drift (the class owns the binding).
+  const ianaZoneByInstant = new Map<string, string>();
+  for (const [sqlName, phys] of Object.entries(persistence.columns)) {
+    if (phys.ianaOf !== undefined) ianaZoneByInstant.set(phys.ianaOf, sqlName);
+  }
+
   const injectDerived = (col: MetaColumn): MetaColumn => {
     const phys = persistence.columns[col.key];
     if (!phys) return col;
@@ -171,6 +179,12 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
             system_generated: true,
             seq: { ...(col.seq ?? {}), uuid: phys.seqBound.uuid, name: phys.seqBound.name },
           }
+        : {}),
+      // `@IanaOf` partner — the pair binding is a class fact like the seq
+      // binding: the instant column's served meta carries the toggle naming
+      // its zone column; never authored by hand.
+      ...(ianaZoneByInstant.has(col.key)
+        ? { datetime_iana_toggle: { record_iana_field: ianaZoneByInstant.get(col.key)! } }
         : {}),
     };
   };
@@ -603,6 +617,24 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
         throw new Error(
           `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors a sequence contract ` +
             `without @SequenceField on the entity class — the class owns the binding`,
+        );
+      }
+      // ── @IanaOf — same ownership shape as @SequenceField: the pair
+      //    binding lives on the entity class and `datetime_iana_toggle` is
+      //    always derived on the instant partner. Authored on the bound
+      //    instant it is a restatement; authored anywhere else it is a
+      //    binding-less contract — both are construction errors.          */
+      if (ianaZoneByInstant.has(col.key)) {
+        if (col.datetime_iana_toggle !== undefined) {
+          throw new Error(
+            `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors datetime_iana_toggle on a @IanaOf-bound column — ` +
+              `the binding derives it ("${ianaZoneByInstant.get(col.key)}"); drop the authored value`,
+          );
+        }
+      } else if (col.datetime_iana_toggle !== undefined) {
+        throw new Error(
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors datetime_iana_toggle ` +
+            `without @IanaOf on the entity class — the class owns the binding`,
         );
       }
       if (isAuditActorColumn(phys) && col.options_source !== undefined && col.options_source !== "audit.actors") {

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import "reflect-metadata";
 
-import { Entity, Key, Unique, Column, Calculated, Ref, SequenceField, sequenceBoundUuid, withColumnConstraints, getEntityPersistenceMeta, EntityBase, Auditable, Deletable, Clonable, SynchronizableField, SynchronizableFieldType, type UUID, type Decimal } from "../src/index.js";
+import { Entity, Key, Unique, Column, Calculated, Ref, SequenceField, sequenceBoundUuid, IanaOf, withColumnConstraints, getEntityPersistenceMeta, EntityBase, Auditable, Deletable, Clonable, SynchronizableField, SynchronizableFieldType, type UUID, type Decimal } from "../src/index.js";
 import type { EntityMeta } from "@primebrick/core";
 import { setCoreLogTransport, type CoreLogEntry } from "@primebrick/core";
 
@@ -1336,5 +1336,157 @@ describe("@SequenceField", () => {
     expect(() => SequenceField({ pattern: "A-{{bad}}", step: 1n, start: 1n })(T.prototype, "x")).toThrow(/pattern is invalid/);
     expect(() => SequenceField({ pattern: "A-{seq:4}", step: 1n, start: "x" as never })(T.prototype, "x")).toThrow(/start must be a bigint/);
     expect(() => SequenceField({ pattern: "A-{seq:4}", step: 1n, start: 1n, tz: "Not/AZone" })(T.prototype, "x")).toThrow(/IANA zone/);
+  });
+});
+
+// ── @IanaOf — IANA-partner bindings (datetime_iana_toggle contract) ─────
+
+@Entity("cc_iana_events")
+class CcIanaEventEntity {
+  @Key() id!: bigint;
+  @Unique() uuid!: UUID;
+  @Column({ nullable: true, jsType: "instant" })
+  onboarding_at?: Date;
+  @IanaOf("onboarding_at")
+  @Column({ length: 100, nullable: true })
+  onboarding_time_zone?: string;
+  @Column({ length: 100, nullable: true }) name?: string;
+}
+
+const ianaEventMeta = (): EntityMeta => ({
+  entity: "cc_iana_event",
+  translation_key: "cc_iana_event",
+  uid: "uuid",
+  display_field: "name",
+  columns: [
+    { key: "name", label_key: "x.name", type: "text", order: 10 },
+    { key: "onboarding_at", label_key: "x.ob", type: "datetime", order: 20 },
+  ],
+});
+
+describe("@IanaOf", () => {
+  it("emits ianaOf on persistence meta naming the instant partner column", () => {
+    const p = getEntityPersistenceMeta(CcIanaEventEntity);
+    expect(p.columns.onboarding_time_zone.ianaOf).toBe("onboarding_at");
+    expect(p.columns.onboarding_at.ianaOf).toBeUndefined();
+    expect(p.columns.name.ianaOf).toBeUndefined();
+  });
+
+  it("serves datetime_iana_toggle on the instant column, derived from the class binding", () => {
+    const out = withColumnConstraints(ianaEventMeta(), CcIanaEventEntity);
+    const at = out.columns.find((c) => c.key === "onboarding_at")!;
+    expect(at.datetime_iana_toggle).toEqual({ record_iana_field: "onboarding_time_zone" });
+    // the dependent IANA column never carries the toggle itself
+    const tz = out.columns.find((c) => c.key === "onboarding_time_zone")!;
+    expect(tz.datetime_iana_toggle).toBeUndefined();
+  });
+
+  it("serves the toggle on auto-derived (un-authored) instant columns too", () => {
+    const meta = ianaEventMeta();
+    meta.columns = meta.columns.filter((c) => c.key !== "onboarding_at");
+    const out = withColumnConstraints(meta, CcIanaEventEntity);
+    const at = out.columns.find((c) => c.key === "onboarding_at")!;
+    expect(at.type).toBe("datetime");
+    expect(at.datetime_iana_toggle).toEqual({ record_iana_field: "onboarding_time_zone" });
+  });
+
+  it("rejects authored datetime_iana_toggle on the bound instant column", () => {
+    const meta = ianaEventMeta();
+    meta.columns[1] = { ...meta.columns[1], datetime_iana_toggle: { record_iana_field: "onboarding_time_zone" } };
+    expect(() => withColumnConstraints(meta, CcIanaEventEntity)).toThrow(/authors datetime_iana_toggle on a @IanaOf-bound column/);
+  });
+
+  it("rejects authored datetime_iana_toggle without a class binding", () => {
+    const meta = ianaEventMeta();
+    meta.columns[0] = { ...meta.columns[0], datetime_iana_toggle: { record_iana_field: "onboarding_time_zone" } };
+    expect(() => withColumnConstraints(meta, CcIanaEventEntity)).toThrow(/without @IanaOf/);
+  });
+
+  it("rejects @IanaOf naming a nonexistent partner at meta construction", () => {
+    @Entity("cc_iana_missing")
+    class MissingPartner {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @IanaOf("nope_at")
+      @Column({ length: 100, nullable: true })
+      tz?: string;
+    }
+    expect(() => getEntityPersistenceMeta(MissingPartner)).toThrow(/names no column/);
+  });
+
+  it("rejects @IanaOf naming a non-timestamptz partner at meta construction", () => {
+    @Entity("cc_iana_nots")
+    class WrongPartnerType {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ length: 100, nullable: true }) label?: string;
+      @IanaOf("label")
+      @Column({ length: 100, nullable: true })
+      tz?: string;
+    }
+    expect(() => getEntityPersistenceMeta(WrongPartnerType)).toThrow(/timestamptz/);
+  });
+
+  it("rejects @IanaOf on a non-text/varchar column at meta construction", () => {
+    @Entity("cc_iana_intcol")
+    class IntIanaColumn {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @IanaOf("at")
+      @Column({ pgType: "int8", nullable: true })
+      tz?: bigint;
+    }
+    expect(() => getEntityPersistenceMeta(IntIanaColumn)).toThrow(/requires text\/varchar storage/);
+  });
+
+  it("rejects two IANA columns binding the same instant", () => {
+    @Entity("cc_iana_dup")
+    class DupBinding {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @IanaOf("at")
+      @Column({ length: 100, nullable: true })
+      tz_a?: string;
+      @IanaOf("at")
+      @Column({ length: 100, nullable: true })
+      tz_b?: string;
+    }
+    expect(() => getEntityPersistenceMeta(DupBinding)).toThrow(/already bound/);
+  });
+
+  it("rejects @IanaOf on key columns", () => {
+    @Entity("cc_iana_keycol")
+    class KeyIana {
+      @Key()
+      @IanaOf("at")
+      @Column({ length: 20, nullable: false })
+      id!: string;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+    }
+    expect(() => getEntityPersistenceMeta(KeyIana)).toThrow(/@IanaOf on a key column/);
+  });
+
+  it("rejects @IanaOf combined with @SequenceField on the same column", () => {
+    @Entity("cc_iana_seqmix")
+    class SeqMix {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @IanaOf("at")
+      @SequenceField({ pattern: "Z-{seq:4}", step: 1n, start: 1n })
+      @Column({ length: 100, nullable: true })
+      tz?: string;
+    }
+    expect(() => getEntityPersistenceMeta(SeqMix)).toThrow(/@SequenceField/);
+  });
+
+  it("rejects invalid decls at decoration time", () => {
+    class T {}
+    expect(() => IanaOf("")(T.prototype, "x")).toThrow(/requires the instant partner property name/);
+    expect(() => IanaOf("   ")(T.prototype, "x")).toThrow(/requires the instant partner property name/);
+    expect(() => IanaOf("x")(T.prototype, "x")).toThrow(/itself/);
   });
 });
