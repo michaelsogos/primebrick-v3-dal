@@ -223,6 +223,9 @@ type ColumnRegistration = {
    *  by ONE widget and the binding derives the served
    *  `datetime_iana_toggle` on the partner column. */
   ianaOf?: string;
+  /** `@WriteOnce()` — write-once lifecycle declaration: settable while
+   *  empty, frozen once set, forever. Derives the served `write_once`. */
+  writeOnce?: boolean;
 };
 
 /**
@@ -933,6 +936,28 @@ export function IanaOf(instantField: string): PropertyDecorator {
   };
 }
 
+/** Marks a plain business column as write-once — settable while EMPTY,
+ *  frozen once set, forever. Lifecycle is the value's own nature: there is
+ *  no correction path and permission-based edit rights (field security) are
+ *  a different concept never conflated with it.
+ *
+ *  The class owns the lifecycle: the served `write_once` derives from this
+ *  declaration and hand-authoring it is a construction error. Composition:
+ *  `immutable` is stricter (frozen after create even when empty) — declaring
+ *  both is contradictory and rejected at meta construction.
+ *
+ *  Accepted shape (positive form): a physical, business-owned column — not
+ *  a key, not a partition/retention/audit/deletable/synchronizable/clone
+ *  facet, not sequence-bound (server-owned values have no user write-once
+ *  lifecycle). On an `@IanaOf` pair the freeze is atomic on the pair: once
+ *  the instant is first written both columns freeze. */
+export function WriteOnce(): PropertyDecorator {
+  return function (target: object, propertyKey: string | symbol) {
+    const ctor = (target as { constructor: Function }).constructor;
+    touchColumn(ctor, propertyKey).writeOnce = true;
+  };
+}
+
 /** Marks an entity as having an audit trail table.
  *  `options.retention` overrides the audit-table retention window —
  *  default `"12 months"` (audit is a bounded operational cost, not an
@@ -1340,6 +1365,9 @@ export type EntityPersistenceMeta = {
        *  binds to. Derives `datetime_iana_toggle` on the partner's served
        *  meta; the class owns the binding. */
       ianaOf?: string;
+      /** `@WriteOnce` — write-once lifecycle: settable while empty, frozen
+       *  once set. Derives the served `write_once`; the class owns it. */
+      writeOnce?: boolean;
       castInJoin?: string;
       /** `@Partition()` — RANGE partition key marker + options. */
       isPartition?: boolean;
@@ -1563,6 +1591,28 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
       }
       const boundName = `${tableName}.${reg.sqlName}`;
       entry.seqBound = { ...reg.seqBound, name: boundName, uuid: sequenceBoundUuid(boundName) };
+    }
+    if (reg.writeOnce === true) {
+      // Positive-form enforcement: write-once is a USER-write lifecycle —
+      // server-owned values (keys, audit/deletion/sync/clone bookkeeping,
+      // partition/retention structure, sequence-generated) have no such
+      // nature and the combination is a boot error, never a runtime surprise.
+      const facet = reg.isKey ? "key"
+        : reg.isPartition ? "partition"
+        : reg.isRetention ? "retention"
+        : reg.isAuditable ? "auditable"
+        : reg.isDeletable ? "deletable"
+        : reg.isSynchronizable ? "synchronizable"
+        : reg.isClone ? "clone"
+        : reg.seqBound !== undefined ? "sequence-bound"
+        : undefined;
+      if (facet !== undefined) {
+        throw new TypeError(
+          `${entityClassName}.${propertyKey}: @WriteOnce on a ${facet} column — ` +
+            `write-once is a user-write lifecycle on plain business columns`,
+        );
+      }
+      entry.writeOnce = true;
     }
     if (reg.castInJoin !== undefined) entry.castInJoin = reg.castInJoin;
     if (reg.isPartition !== undefined) entry.isPartition = reg.isPartition;

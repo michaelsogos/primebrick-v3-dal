@@ -186,6 +186,9 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       ...(ianaZoneByInstant.has(col.key)
         ? { datetime_iana_toggle: { record_iana_field: ianaZoneByInstant.get(col.key)! } }
         : {}),
+      // `@WriteOnce` — the lifecycle is a class fact like `managed`/
+      // `system_generated`: served `write_once` derives, never authored.
+      ...(phys.writeOnce === true ? { write_once: true as const } : {}),
     };
   };
 
@@ -635,6 +638,22 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
         throw new Error(
           `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors datetime_iana_toggle ` +
             `without @IanaOf on the entity class — the class owns the binding`,
+        );
+      }
+      // ── @WriteOnce — the lifecycle is a class fact: authored `write_once`
+      //    is always drift. Composition: `immutable` is strictly stronger
+      //    (frozen after create even when empty), so declaring both is
+      //    contradictory intent — rejected.                               */
+      if (col.write_once !== undefined) {
+        throw new Error(
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors write_once — ` +
+            `the lifecycle derives from the entity class (@WriteOnce); never declared by hand`,
+        );
+      }
+      if (phys.writeOnce === true && col.immutable !== undefined) {
+        throw new Error(
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors immutable on a @WriteOnce column — ` +
+            `immutable is strictly stronger (frozen after create even when empty); the lifecycles contradict — pick one`,
         );
       }
       if (isAuditActorColumn(phys) && col.options_source !== undefined && col.options_source !== "audit.actors") {

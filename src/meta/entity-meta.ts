@@ -16,6 +16,7 @@ export {
   Ref,
   SequenceField,
   IanaOf,
+  WriteOnce,
   sequenceBoundUuid,
   AuditTrail,
   AuditTrailEntity,
