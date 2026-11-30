@@ -59,6 +59,7 @@ work and do not wait for per-commit permission.
 
 ## Conventions
 
+- **Declarative enrichment, never auto-generated columns** — enrichment decorators (`@IanaOf`, `@ReasonOf`, `@Ref`, `@SequenceField`, `@WriteOnce`, …) attach behaviour (pairing, enforcement, rendering treatment) to a column; they NEVER create one. Every column is ALWAYS declared — by a capability mixin or explicitly in the entity class. Derivation is legitimate only at the meta/enforcement layer. Mixin-inherited columns are enriched by re-declaring the property in the consumer entity (parent-first merge, subclass wins) — consumer code never edits library mixins. Canonical text: `docs/dev-guide/entities.mdx` — "Doctrine — declarative enrichment, never auto-generated columns".
 - **snake_case everywhere** — DB columns, TS properties, JSON responses. No DTO transformation.
 - **Explicit write ops** — `add` / `update` / `delete` (soft) / `restore` / `hardDelete`. `upsert` and `upsertMany` are removed/disabled (they bypassed optimistic locking); never reintroduce them — the standard is read (`uuid`+`version`) then `add`/`update`.
 - **No consumer raw SQL** — `dal.transaction(txRepo => …)` hands out only a tx-scoped `Repository`; `withClient`/`getPool` are internal. `serverVersion()` is the health+version probe (no `ping()`); `truncate(entity)` is the domain-guarded physical reset.
