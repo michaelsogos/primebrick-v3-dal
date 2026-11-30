@@ -30,6 +30,12 @@ export {
   type SchemaDomain,
 } from "./meta/schema-domain.js";
 export { assertEntitySchemaDomain } from "./meta/schema-domain-assert.js";
+export {
+  deriveReasonCompanionEntities,
+  withReasonCompanions,
+  reasonGraphTableName,
+  reasonVocabularyTableName,
+} from "./meta/reason-companions.js";
 
 // Entity decorators + metadata
 export {
