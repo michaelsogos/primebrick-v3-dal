@@ -189,6 +189,19 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       // `@WriteOnce` — the lifecycle is a class fact like `managed`/
       // `system_generated`: served `write_once` derives, never authored.
       ...(phys.writeOnce === true ? { write_once: true as const } : {}),
+      // `@ReasonOf` — the binding owns the column's whole served shape:
+      // badge rendering of the stored label_key (translated via i18n),
+      // write-once lifecycle, hidden-by-default but toggleable, and
+      // `managed` so the column never reaches a form — the reason is
+      // captured ONLY through the merged confirm-dialog interception.
+      ...(phys.reasonOf !== undefined
+        ? {
+            type: "badge" as const,
+            write_once: true as const,
+            managed: true as const,
+            ...(col.default_visible === undefined ? { default_visible: false as const } : {}),
+          }
+        : {}),
     };
   };
 
@@ -638,6 +651,14 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
         throw new Error(
           `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors datetime_iana_toggle ` +
             `without @IanaOf on the entity class — the class owns the binding`,
+        );
+      }
+      // ── @ReasonOf — the badge type is a class fact like the ref type:
+      //    an authored entry must EQUAL it; a mismatch is a physical lie.  */
+      if (phys.reasonOf !== undefined && col.type !== "badge") {
+        throw new Error(
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors type:"${col.type}" but ` +
+            `@ReasonOf derives type:"badge" — the column renders the stored label_key; drop or fix the authored type`,
         );
       }
       // ── @WriteOnce — the lifecycle is a class fact: authored `write_once`

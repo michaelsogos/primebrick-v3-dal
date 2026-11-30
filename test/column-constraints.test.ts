@@ -1690,3 +1690,62 @@ describe("@ReasonOf", () => {
     expect(() => getEntityPersistenceMeta(SeqReason)).toThrow(/cannot combine with @SequenceField/);
   });
 });
+
+// ── @ReasonOf served-meta derivation (badge/write_once/managed/default_visible) ──
+
+const reasonCustomerMeta = (): EntityMeta => ({
+  entity: "cc_reason_customer",
+  translation_key: "cc_reason_customer",
+  uid: "uuid",
+  display_field: "name",
+  columns: [
+    { key: "name", label_key: "x.name", type: "text", order: 10 },
+    { key: "deleted_at", label_key: "x.da", type: "datetime", order: 20 },
+  ],
+});
+
+describe("@ReasonOf served-meta derivation", () => {
+  it("derives badge+write_once+managed+default_visible:false on the auto-derived reason column", () => {
+    const out = withColumnConstraints(reasonCustomerMeta(), CcReasonCustomerEntity);
+    const col = out.columns.find((c) => c.key === "deleted_at_reason")!;
+    expect(col.type).toBe("badge");
+    expect(col.write_once).toBe(true);
+    expect(col.managed).toBe(true);
+    expect(col.default_visible).toBe(false);
+  });
+
+  it("the parent field column is untouched by the derivation", () => {
+    const out = withColumnConstraints(reasonCustomerMeta(), CcReasonCustomerEntity);
+    const parent = out.columns.find((c) => c.key === "deleted_at")!;
+    expect(parent.write_once).toBeUndefined();
+    expect(parent.type).toBe("datetime");
+  });
+
+  it("an authored entry must carry type:badge — a mismatch is a physical lie", () => {
+    const meta = reasonCustomerMeta();
+    meta.columns.push({ key: "deleted_at_reason", label_key: "x.dar", type: "text", order: 30 } as never);
+    expect(() => withColumnConstraints(meta, CcReasonCustomerEntity)).toThrow(/@ReasonOf derives type:"badge"/);
+  });
+
+  it("an authored entry with type:badge is legal — visibility/labels stay authorable", () => {
+    const meta = reasonCustomerMeta();
+    meta.columns.push({ key: "deleted_at_reason", label_key: "x.dar", type: "badge", order: 30 } as never);
+    const out = withColumnConstraints(meta, CcReasonCustomerEntity);
+    const col = out.columns.find((c) => c.key === "deleted_at_reason")!;
+    expect(col.label_key).toBe("x.dar");
+    expect(col.write_once).toBe(true);
+  });
+
+  it("authored write_once on a reason column is drift — the lifecycle is class-owned", () => {
+    const meta = reasonCustomerMeta();
+    meta.columns.push({ key: "deleted_at_reason", label_key: "x.dar", type: "badge", order: 30, write_once: true } as never);
+    expect(() => withColumnConstraints(meta, CcReasonCustomerEntity)).toThrow(/authors write_once/);
+  });
+
+  it("authored default_visible:true wins — visibility stays in the legal authored family", () => {
+    const meta = reasonCustomerMeta();
+    meta.columns.push({ key: "deleted_at_reason", label_key: "x.dar", type: "badge", order: 30, default_visible: true } as never);
+    const out = withColumnConstraints(meta, CcReasonCustomerEntity);
+    expect(out.columns.find((c) => c.key === "deleted_at_reason")!.default_visible).toBe(true);
+  });
+});
