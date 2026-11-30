@@ -223,6 +223,11 @@ type ColumnRegistration = {
    *  by ONE widget and the binding derives the served
    *  `datetime_iana_toggle` on the partner column. */
   ianaOf?: string;
+  /** `@ReasonOf("fieldProp")` — the column persists the reason (label_key
+   *  verbatim) of the change of the named parent field. The binding owns
+   *  the write-once + badge + no-form-widget lifecycle and auto-derives
+   *  the graph/vocabulary companion dict entities. */
+  reasonOf?: string;
   /** `@WriteOnce()` — write-once lifecycle declaration: settable while
    *  empty, frozen once set, forever. Derives the served `write_once`. */
   writeOnce?: boolean;
@@ -936,6 +941,38 @@ export function IanaOf(instantField: string): PropertyDecorator {
   };
 }
 
+/** Marks a plain nullable text/varchar column as the REASON of the named
+ *  parent field — `@ReasonOf("deleted_at")` on `deleted_at_reason`. When the
+ *  parent field changes, the write path asks WHY through the merged confirm
+ *  dialog; the column persists the chosen vocabulary row's `label_key`
+ *  verbatim so the record is self-contained history (the badge translates
+ *  through i18n, never dependent on the vocabulary row lifecycle).
+ *
+ *  The binding carries the full ratified contract: write-once lifecycle,
+ *  badge rendering, no form widget, hidden-by-default but toggleable list
+ *  column, the auto-derived graph/vocabulary companion dict entities, and
+ *  the write-path interception — all derived, never hand-authored.
+ *
+ *  Accepted shape (positive form): a physical, business-owned, NULLABLE
+ *  text/varchar column — not a key, not a ref, not a partition/retention/
+ *  audit/deletable/synchronizable/clone facet, not sequence-bound — whose
+ *  parent is a physical column of the same entity. One reason column per
+ *  parent field. Anything outside that shape is a boot error at declaration
+ *  or resolution time, never a runtime surprise. */
+export function ReasonOf(parentField: string): PropertyDecorator {
+  return function (target: object, propertyKey: string | symbol) {
+    const ctor = (target as { constructor: Function }).constructor;
+    const where = `${ctor.name}.${String(propertyKey)}`;
+    if (typeof parentField !== "string" || parentField.trim() === "") {
+      throw new TypeError(`${where}: @ReasonOf requires the parent field property name`);
+    }
+    if (parentField === String(propertyKey)) {
+      throw new TypeError(`${where}: @ReasonOf cannot bind the column to itself`);
+    }
+    touchColumn(ctor, propertyKey).reasonOf = parentField;
+  };
+}
+
 /** Marks a plain business column as write-once — settable while EMPTY,
  *  frozen once set, forever. Lifecycle is the value's own nature: there is
  *  no correction path and permission-based edit rights (field security) are
@@ -1365,6 +1402,10 @@ export type EntityPersistenceMeta = {
        *  binds to. Derives `datetime_iana_toggle` on the partner's served
        *  meta; the class owns the binding. */
       ianaOf?: string;
+      /** `@ReasonOf` — the parent field column (sqlName) whose change this
+       *  reason column annotates. Derives write-once + badge + no-form-widget
+       *  on the served meta; the class owns the binding. */
+      reasonOf?: string;
       /** `@WriteOnce` — write-once lifecycle: settable while empty, frozen
        *  once set. Derives the served `write_once`; the class owns it. */
       writeOnce?: boolean;
@@ -1683,6 +1724,69 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
     }
     ianaBoundInstants.set(partnerReg.sqlName, reg.sqlName);
     entry.ianaOf = partnerReg.sqlName;
+  }
+
+  // ── @ReasonOf resolution — the binding is class-internal, so validation
+  //    runs against the fully resolved column map (declaration-order free).
+  //    Positive form: a plain nullable business text/varchar column whose
+  //    parent is a physical column of the same entity; one reason column
+  //    per parent field. */
+  const reasonBoundFields = new Map<string, string>();
+  for (const [propKey, reg] of colMap) {
+    if (reg.reasonOf === undefined) continue;
+    const propertyKey = String(propKey);
+    const where = `${entityClassName}.${propertyKey}`;
+    const entry = columns[reg.sqlName];
+    if (reg.seqBound !== undefined) {
+      throw new TypeError(
+        `${where}: @ReasonOf cannot combine with @SequenceField — ` +
+          `a column is either sequence-generated or a user-captured reason, never both`,
+      );
+    }
+    const facet = reg.refEntity !== undefined ? "ref"
+      : reg.foreignKey !== undefined ? "foreignKey"
+      : reg.isKey ? "key"
+      : reg.isPartition ? "partition"
+      : reg.isRetention ? "retention"
+      : reg.isAuditable ? "auditable"
+      : reg.isDeletable ? "deletable"
+      : reg.isSynchronizable ? "synchronizable"
+      : reg.isClone ? "clone"
+      : undefined;
+    if (facet !== undefined) {
+      throw new TypeError(
+        `${where}: @ReasonOf on a ${facet} column — ` +
+          `reason columns are plain business text columns`,
+      );
+    }
+    if (entry.inferredPgType !== "text" && !entry.inferredPgType.startsWith("varchar")) {
+      throw new TypeError(
+        `${where}: @ReasonOf requires text/varchar storage, got "${entry.inferredPgType}" — ` +
+          `the column persists the vocabulary row label_key verbatim`,
+      );
+    }
+    if (entry.nullable !== true) {
+      throw new TypeError(
+        `${where}: @ReasonOf requires a nullable column — ` +
+          `the reason is empty until the first change of the parent field`,
+      );
+    }
+    const parentReg = colMap.get(reg.reasonOf);
+    if (parentReg === undefined) {
+      throw new TypeError(
+        `${where}: @ReasonOf("${reg.reasonOf}") names no column on the entity class — ` +
+          `the parent field is referenced by its class property name`,
+      );
+    }
+    const existing = reasonBoundFields.get(parentReg.sqlName);
+    if (existing !== undefined) {
+      throw new TypeError(
+        `${where}: field "${parentReg.sqlName}" is already bound to reason column "${existing}" — ` +
+          `one reason column per parent field`,
+      );
+    }
+    reasonBoundFields.set(parentReg.sqlName, reg.sqlName);
+    entry.reasonOf = parentReg.sqlName;
   }
 
   // ── @Calculated resolution — projections, never physical columns ──────

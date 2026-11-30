@@ -47,6 +47,7 @@ export {
   Ref,
   SequenceField,
   IanaOf,
+  ReasonOf,
   WriteOnce,
   sequenceBoundUuid,
   AuditTrail,

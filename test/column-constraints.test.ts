@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import "reflect-metadata";
 
-import { Entity, Key, Unique, Column, Calculated, Ref, SequenceField, sequenceBoundUuid, IanaOf, WriteOnce, withColumnConstraints, getEntityPersistenceMeta, EntityBase, Auditable, Deletable, Clonable, SynchronizableField, SynchronizableFieldType, type UUID, type Decimal } from "../src/index.js";
+import { Entity, Key, Unique, Column, Calculated, Ref, SequenceField, sequenceBoundUuid, IanaOf, ReasonOf, WriteOnce, withColumnConstraints, getEntityPersistenceMeta, EntityBase, Auditable, Deletable, Clonable, SynchronizableField, SynchronizableFieldType, type UUID, type Decimal } from "../src/index.js";
 import type { EntityMeta } from "@primebrick/core";
 import { setCoreLogTransport, type CoreLogEntry } from "@primebrick/core";
 
@@ -1572,5 +1572,121 @@ describe("@WriteOnce", () => {
       code!: string;
     }
     expect(() => getEntityPersistenceMeta(SeqWriteOnce)).toThrow(/@WriteOnce on a sequence-bound column/);
+  });
+});
+// ── @ReasonOf — reason-column bindings (the @ReasonOf write-path contract) ──
+
+@Entity("cc_reason_customers")
+class CcReasonCustomerEntity {
+  @Key() id!: bigint;
+  @Unique() uuid!: UUID;
+  @Column({ length: 200, nullable: true }) name?: string;
+  @Column({ nullable: true, jsType: "instant" }) deleted_at?: Date;
+  @ReasonOf("deleted_at")
+  @Column({ length: 200, nullable: true })
+  deleted_at_reason?: string;
+}
+
+describe("@ReasonOf", () => {
+  it("emits reasonOf on persistence meta naming the parent field column", () => {
+    const p = getEntityPersistenceMeta(CcReasonCustomerEntity);
+    expect(p.columns.deleted_at_reason.reasonOf).toBe("deleted_at");
+    expect(p.columns.deleted_at.reasonOf).toBeUndefined();
+    expect(p.columns.name.reasonOf).toBeUndefined();
+  });
+
+  it("rejects @ReasonOf naming a nonexistent parent at meta construction", () => {
+    @Entity("cc_reason_missing")
+    class MissingParent {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @ReasonOf("nope_at")
+      @Column({ length: 200, nullable: true })
+      reason?: string;
+    }
+    expect(() => getEntityPersistenceMeta(MissingParent)).toThrow(/names no column/);
+  });
+
+  it("rejects @ReasonOf binding the column to itself at declaration time", () => {
+    expect(() => {
+      @Entity("cc_reason_self")
+      class SelfBind {
+        @Key() id!: bigint;
+        @Unique() uuid!: UUID;
+        @ReasonOf("reason")
+        @Column({ length: 200, nullable: true })
+        reason?: string;
+      }
+      void SelfBind;
+    }).toThrow(/cannot bind the column to itself/);
+  });
+
+  it("rejects @ReasonOf on a non-text/varchar column at meta construction", () => {
+    @Entity("cc_reason_intcol")
+    class IntReasonColumn {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @ReasonOf("at")
+      @Column({ pgType: "int8", nullable: true })
+      reason?: bigint;
+    }
+    expect(() => getEntityPersistenceMeta(IntReasonColumn)).toThrow(/requires text\/varchar storage/);
+  });
+
+  it("rejects @ReasonOf on a NOT NULL column — the reason is empty until the first change", () => {
+    @Entity("cc_reason_notnull")
+    class NotNullReason {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @ReasonOf("at")
+      @Column({ length: 200, nullable: false })
+      reason?: string;
+    }
+    expect(() => getEntityPersistenceMeta(NotNullReason)).toThrow(/requires a nullable column/);
+  });
+
+  it("rejects two reason columns binding the same parent field", () => {
+    @Entity("cc_reason_dup")
+    class DupReasonBinding {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @ReasonOf("at")
+      @Column({ length: 200, nullable: true })
+      reason_a?: string;
+      @ReasonOf("at")
+      @Column({ length: 200, nullable: true })
+      reason_b?: string;
+    }
+    expect(() => getEntityPersistenceMeta(DupReasonBinding)).toThrow(/already bound/);
+  });
+
+  it("rejects @ReasonOf on key columns", () => {
+    @Entity("cc_reason_keycol")
+    class KeyReason {
+      @Key()
+      @ReasonOf("at")
+      @Column({ length: 20, nullable: true })
+      id?: string;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+    }
+    expect(() => getEntityPersistenceMeta(KeyReason)).toThrow(/@ReasonOf on a key column/);
+  });
+
+  it("rejects @ReasonOf combined with @SequenceField", () => {
+    @Entity("cc_reason_seq")
+    class SeqReason {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @ReasonOf("at")
+      @SequenceField({ pattern: "R-{seq:4}", step: 1n, start: 1n })
+      @Column({ length: 200, nullable: true })
+      reason?: string;
+    }
+    expect(() => getEntityPersistenceMeta(SeqReason)).toThrow(/cannot combine with @SequenceField/);
   });
 });
