@@ -82,6 +82,17 @@ export const DalErrorCodes = {
    * conflicting row's uuid and its stored end columns. HTTP 409.
    */
   ERR11: "ERR11",
+  /**
+   * Write-once freeze violation in a bulk write — the uniform `set` touches
+   * a write-once column that already holds a value on at least one target
+   * row. Raised by the `updateMany` freeze-diagnose CTE via `pg_raise`
+   * BEFORE any write: the batch is all-or-nothing, so even one frozen slot
+   * rejects everything — a silent partial would be drift between rows.
+   * The error `detail` carries the offending rows (≤10) with their match
+   * identity and frozen columns. HTTP 400 — same validation semantics as
+   * the single-row freeze (ValidationError).
+   */
+  ERR12: "ERR12",
 } as const;
 
 export type DalErrorCode = (typeof DalErrorCodes)[keyof typeof DalErrorCodes];

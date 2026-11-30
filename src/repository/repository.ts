@@ -2828,6 +2828,67 @@ FROM agg, det
 WHERE agg.n > 0`;
   }
 
+  /**
+   * Write-once freeze diagnose for bulk writes — same in-transaction
+   * pg_raise guard shape as `bulkStaleDiagnoseSql`. The uniform bulk `set`
+   * is ONE logical write applied to every matched row: if even ONE target
+   * row already holds a value in a touched write-once column, the user's
+   * intent cannot be satisfied — the WHOLE batch is rejected before any
+   * write, never a silent partial (that would be drift between rows).
+   * A slot "holds a value" when non-null and non-empty — parity with the
+   * single-row TS check (`cur !== undefined && cur !== null && cur !== ""`):
+   * `NULLIF(col::text, '') IS NOT NULL` covers both in one expression.
+   */
+  private bulkWriteOnceDiagnoseSql(
+    meta: EntityPersistenceMeta,
+    table: string,
+    matchCols: { sqlName: string }[],
+    tmpName: string,
+    writeOnceSqlNames: string[],
+    op: string,
+  ): string {
+    const joinPred = this.bulkJoinPredicate("t", "tmp", matchCols);
+    const inputCols = matchCols
+      .map((c) => `'${c.sqlName}', tmp.${quoteIdent(c.sqlName)}`)
+      .join(", ");
+    const frozenCheck = writeOnceSqlNames
+      .map((w) => `NULLIF(t.${quoteIdent(w)}::text, '') IS NOT NULL`)
+      .join(" OR ");
+    const frozenList = writeOnceSqlNames
+      .map(
+        (w) =>
+          `(CASE WHEN NULLIF(t.${quoteIdent(w)}::text, '') IS NOT NULL THEN jsonb_build_array('${w}') ELSE '[]'::jsonb END)`,
+      )
+      .join(" || ");
+    return `WITH fr AS (
+  SELECT tmp.row_ix AS s_ix, jsonb_build_object(${inputCols}) AS s_match,
+         (${frozenList}) AS s_frozen
+  FROM ${quoteIdent(tmpName)} tmp
+  JOIN ${table} t ON ${joinPred}
+  WHERE ${frozenCheck}
+),
+agg AS (SELECT count(*) AS n FROM fr),
+det AS (
+  SELECT coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb) AS rows
+  FROM (
+    SELECT s_ix AS row_ix, s_match AS match, s_frozen AS frozen_columns
+    FROM fr ORDER BY s_ix LIMIT 10
+  ) x
+)
+SELECT public.pg_raise(
+  'ERR12',
+  ${escapeLiteral(`${op}: write-once freeze violation on ${meta.entityClassName}`)},
+  jsonb_build_object(
+    'entity', ${escapeLiteral(meta.entityClassName)},
+    'table', ${escapeLiteral(`${meta.tableSchema}.${meta.tableName}`)},
+    'frozen', agg.n,
+    'rows', det.rows
+  )::text
+)
+FROM agg, det
+WHERE agg.n > 0`;
+  }
+
   // ─── upsert (single-record) REMOVED ─────────────────────────────────────────
   // Intentionally disabled. upsert() had become a workaround that eluded the
   // optimistic-concurrency model: callers either passed a just-fetched version
@@ -5149,6 +5210,22 @@ WHERE agg.n > 0`;
       if (versionGuard.guard) {
         await client.query(
           this.bulkStaleDiagnoseSql(meta, table, matchCols, tmpName, versionGuard.versionColSqlName, "updateMany"),
+        );
+        this.assertBulkAlive(deadline, "updateMany");
+      }
+
+      // Write-once freeze — the uniform bulk set is ONE logical write on
+      // every row: even ONE already-set slot makes the user's intent
+      // impossible, so the whole batch is rejected before any write
+      // (all-or-nothing, never a silent partial = drift between rows).
+      // Zero cost when no write-once column rides the set. Columns derive
+      // from the persistence meta — never hand-authored per entity.
+      const writeOnceSqlNames = Object.values(meta.columns)
+        .filter((c) => c.writeOnce === true && updateKeys.includes(c.propertyKey))
+        .map((c) => c.sqlName);
+      if (writeOnceSqlNames.length > 0) {
+        await client.query(
+          this.bulkWriteOnceDiagnoseSql(meta, table, matchCols, tmpName, writeOnceSqlNames, "updateMany"),
         );
         this.assertBulkAlive(deadline, "updateMany");
       }

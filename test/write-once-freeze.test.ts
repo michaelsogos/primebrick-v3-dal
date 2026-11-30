@@ -139,3 +139,105 @@ describe("Repository — write-once freeze (update)", () => {
     ).rejects.toThrow(ValidationError);
   });
 });
+
+/**
+ * Bulk freeze — the uniform `set` is ONE logical write on every row, so
+ * the batch is all-or-nothing: even ONE already-set slot rejects
+ * everything before any write (ERR12), never a silent partial. Same
+ * in-transaction pg_raise guard shape as the version/ambiguity guards.
+ */
+describe("Repository — write-once freeze (updateMany, all-or-nothing)", () => {
+  let pool: Pool;
+  let repo: Repository;
+
+  beforeAll(async () => {
+    pool = getTestPool();
+    await setupTestSchema();
+    repo = new Repository(pool, REPO_INTERNAL);
+  });
+
+  afterAll(async () => {
+    await closeTestPool();
+  });
+
+  beforeEach(async () => {
+    await truncateTestTables();
+  });
+
+  const seed = async (label: string, withPair: boolean) =>
+    repo.add(
+      WriteOnceTestEntity,
+      {
+        label,
+        ...(withPair
+          ? { onboarding_at: new Date("2026-03-15T09:30:00.000Z"), onboarding_time_zone: "Europe/Rome" }
+          : {}),
+      },
+      { actor: "test-user" },
+    );
+
+  const pairInDb = async (uuid: string) => {
+    const r = await pool.query("SELECT onboarding_at, onboarding_time_zone FROM dal_test_write_once WHERE uuid = $1", [uuid]);
+    return { at: r.rows[0]?.onboarding_at ?? null, tz: r.rows[0]?.onboarding_time_zone ?? null };
+  };
+
+  it("a batch mixing a frozen slot with an empty one is REJECTED WHOLE — nothing leaks anywhere", async () => {
+    const frozen = await seed("frozen", true);
+    const empty = await seed("empty", false);
+    const attempt = repo.updateMany(
+      WriteOnceTestEntity,
+      [
+        { uuid: frozen.uuid, version: frozen.version, onboarding_at: new Date("2026-06-01T10:00:00.000Z"), onboarding_time_zone: "UTC" },
+        { uuid: empty.uuid, version: empty.version, onboarding_at: new Date("2026-06-01T10:00:00.000Z"), onboarding_time_zone: "UTC" },
+      ],
+      { actor: "test-user", matchBy: "uuid" },
+    );
+    await expect(attempt).rejects.toMatchObject({ code: "ERR12" });
+
+    // all-or-nothing DB truth: the empty row must STILL be empty — a
+    // partial application would be silent drift between rows.
+    expect(await pairInDb(empty.uuid), "the rejected batch leaked onto the empty row").toEqual({ at: null, tz: null });
+    const frozenAfter = await pairInDb(frozen.uuid);
+    expect(frozenAfter.tz, "the frozen slot never moved").toBe("Europe/Rome");
+  });
+
+  it("same-value rewrite via bulk is rejected — a write is a write, even byte-identical", async () => {
+    const frozen = await seed("frozen", true);
+    await expect(
+      repo.updateMany(
+        WriteOnceTestEntity,
+        [
+          { uuid: frozen.uuid, version: frozen.version, onboarding_at: new Date("2026-03-15T09:30:00.000Z"), onboarding_time_zone: "Europe/Rome" },
+        ],
+        { actor: "test-user", matchBy: "uuid" },
+      ),
+    ).rejects.toMatchObject({ code: "ERR12" });
+  });
+
+  it("bulk FIRST WRITE on empty slots is legitimate — until-set, not never-write", async () => {
+    const empty1 = await seed("empty1", false);
+    const empty2 = await seed("empty2", false);
+    const result = await repo.updateMany(
+      WriteOnceTestEntity,
+      [
+        { uuid: empty1.uuid, version: empty1.version, onboarding_at: new Date("2026-06-01T10:00:00.000Z"), onboarding_time_zone: "UTC" },
+        { uuid: empty2.uuid, version: empty2.version, onboarding_at: new Date("2026-06-01T10:00:00.000Z"), onboarding_time_zone: "UTC" },
+      ],
+      { actor: "test-user", matchBy: "uuid" },
+    );
+    expect(result.affected).toBe(2);
+    expect((await pairInDb(empty1.uuid)).tz).toBe("UTC");
+    expect((await pairInDb(empty2.uuid)).tz).toBe("UTC");
+  });
+
+  it("a bulk set not touching write-once columns never pays the freeze scan — rows stay writable", async () => {
+    const frozen = await seed("frozen", true);
+    const result = await repo.updateMany(
+      WriteOnceTestEntity,
+      [{ uuid: frozen.uuid, version: frozen.version, label: "bulk-renamed" }],
+      { actor: "test-user", matchBy: "uuid" },
+    );
+    expect(result.affected).toBe(1);
+    expect((await pairInDb(frozen.uuid)).tz).toBe("Europe/Rome");
+  });
+});
