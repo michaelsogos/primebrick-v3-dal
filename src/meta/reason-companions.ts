@@ -29,6 +29,7 @@ import {
   Entity,
   getEntityPersistenceMeta,
   getTableName,
+  markReasonCompanion,
 } from "./entity-decorators.js";
 
 /** Deterministic companion table names — the derivation contract the DDL
@@ -48,6 +49,7 @@ function synthesizeDictSubclass(table: string, className: string): EntityClass {
   const cls = class extends DictEntityBase {};
   Object.defineProperty(cls, "name", { value: className });
   Entity(table)(cls);
+  markReasonCompanion(cls);
   return cls as unknown as EntityClass;
 }
 

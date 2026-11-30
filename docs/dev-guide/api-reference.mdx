@@ -2369,6 +2369,28 @@ sent as the initial SSE `snapshot` event on connect.
 | changed | `EntityChangedMarker \| null` | Most recent server-side change marker, or null if none in the TTL window. |
 | current_version | `number` | Current `version` of the entity (read from DB on snapshot build). |
 
+### `ReasonCondition`
+
+One condition leaf on a graph row — field + operator (+ value unless a null test).
+
+| Field | Type | Description |
+|-------|------|-------------|
+| field | `string` |  |
+| op | `FilterOperator` |  |
+| value | `unknown` |  |
+
+### `ReasonGraphRow`
+
+The engine-facing shape of a graph row — a superset of the dict-row wire shape.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| uuid | `string` |  |
+| sort | `number` |  |
+| condition | `ReasonCondition \| null` | Null condition = the catch-all default case; at most one per graph. |
+| value | `ReasonValue` |  |
+| deleted_at | `string \| null` |  |
+
 ### `RelationFacet`
 
 The `relation` facet — runtime-injected on served meta when the entity
@@ -2932,7 +2954,7 @@ One WHERE condition of a filter preset — serialized verbatim as a
 
 Filter operators available for advanced filters.
 
-**Type:** `"=" \| "!=" \| ">" \| "<" \| ">=" \| "<=" \| "contains" \| "startsWith" \| "endsWith" \| "BETWEEN"`
+**Type:** `"=" \| "!=" \| ">" \| "<" \| ">=" \| "<=" \| "contains" \| "startsWith" \| "endsWith" \| "BETWEEN" \| "IS NULL" \| "IS NOT NULL"`
 
 ### `FilterPreset`
 
@@ -3509,6 +3531,25 @@ Persistent status derived from the latest non-heartbeat signal.
 `HEARTBEAT` and `LEAVE` do not change `status` (LEAVE removes the entry).
 
 **Type:** `"READING" \| "EDITING"`
+
+### `ReasonValue`
+
+The polymorphic value of a graph row — what happens when the row matches:
+- `none`   — no reason is asked nor written (the null path)
+- `fixed`  — the reason is written point-blank, no dialog
+- `subset` — the dialog offers exactly these vocabulary rows (intersected
+             with the active ones at evaluation time)
+- `all`    — the dialog offers the whole ACTIVE vocabulary dynamically:
+             rows added later enter automatically, soft-deleted rows exit
+             automatically — never a materialized array, never an update
+
+**Type:** `{ kind: "none" } \| { kind: "fixed"; reason: string } \| { kind: "subset"; reasons: string[] } \| { kind: "all" }`
+
+### `ReasonVerdict`
+
+The verdict — what the write path must do about the reason.
+
+**Type:** `{ kind: "none" } \| { kind: "fixed"; reason: string } \| { kind: "ask"; options: string[] }`
 
 ### `RemoteDepsManifest`
 
@@ -4951,7 +4992,7 @@ Override SQL name / `pgType` / `nullable` only; otherwise the property is alread
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| col | `{ propertyKey: string; sqlName: string; isKey: boolean; isUnique: boolean; uniques: { name: string; order: number }[]; nullable: boolean; nullableAuthored: boolean; pgType: string; jsType: JsType; defaultSql: string; length: number; precision: number; scale: number; inferredPgType: string; usePostgresIdentity: boolean; isAuditable: boolean; auditableType: AuditableFieldType; isDeletable: boolean; deletableType: DeletableFieldType; isSynchronizable: boolean; synchronizableType: SynchronizableFieldType; isClone: boolean; cloneType: CloneFieldType; refEntity: string; seqBound: SequenceBound; ianaOf: string; writeOnce: boolean; castInJoin: string; isPartition: boolean; partitionOpts: PartitionOptions; isRetention: boolean; retentionOpts: { duration: string } }` |  |
+| col | `{ propertyKey: string; sqlName: string; isKey: boolean; isUnique: boolean; uniques: { name: string; order: number }[]; nullable: boolean; nullableAuthored: boolean; pgType: string; jsType: JsType; defaultSql: string; length: number; precision: number; scale: number; inferredPgType: string; usePostgresIdentity: boolean; isAuditable: boolean; auditableType: AuditableFieldType; isDeletable: boolean; deletableType: DeletableFieldType; isSynchronizable: boolean; synchronizableType: SynchronizableFieldType; isClone: boolean; cloneType: CloneFieldType; refEntity: string; seqBound: SequenceBound; ianaOf: string; reasonOf: string; writeOnce: boolean; castInJoin: string; isPartition: boolean; partitionOpts: PartitionOptions; isRetention: boolean; retentionOpts: { duration: string } }` |  |
 
 ### `columnSchemaLeaf(col): { type: string \| string[]; format: string; enum: string[] }`
 
@@ -5153,6 +5194,16 @@ built with an un-incrementable slot.
 | current | `string` |  |
 | every | `string` |  |
 
+### `deriveReasonCompanionEntities(owner): EntityClass[]`
+
+Synthesize the companion pair for ONE binding, or derive nothing. The
+ synthesis is declaration-equivalent: the same decorators a hand-authored
+ module entity would carry, applied programmatically in canonical order.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| owner | `EntityClass` |  |
+
 ### `deriveVisibleKeyPrefs(visibleKeys, columns): VisibleKeyPrefs`
 
 Derive the persistable intent from the resolved set + served columns:
@@ -5281,6 +5332,17 @@ Numeric equality ignoring scale — `eq(1.0, 1.00)` is `true`.
 |-----------|------|-------------|
 | a | `DecimalInput` |  |
 | b | `DecimalInput` |  |
+
+### `evaluateCondition(cond, record): boolean`
+
+The per-operator predicate. SQL-honest null semantics: a nullish field
+value only matches the null-test operators — every comparison against
+null is unknown, hence false. `IS NULL`/`IS NOT NULL` take no value.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| cond | `ReasonCondition` |  |
+| record | `Record<string, unknown>` |  |
 
 ### `extJsonParse(text): T`
 
@@ -5970,6 +6032,18 @@ Resolve manifest + keyring paths for a service's db-meta dir.
 |-----------|------|-------------|
 | dbMetaDir | `string` |  |
 
+### `matchReasonGraphRow(rows, record): ReasonGraphRow \| null`
+
+First-match row selection: active rows only (soft-deleted rows are inert —
+they never protect nor match), walked in `sort` order, short-circuit at
+the first whose condition matches — a null condition matches everything
+(the catch-all). Returns null when nothing matches (the implicit default).
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| rows | `readonly ReasonGraphRow[]` |  |
+| record | `Record<string, unknown>` |  |
+
 ### `max(a, b): Decimal`
 
 | Parameter | Type | Description |
@@ -6356,6 +6430,48 @@ does not include `public` fails `resolveEntitySchema` at boot
 |-----------|------|-------------|
 | ident | `string` |  |
 
+### `reasonGraphTableName(ownerTable, parentFieldSqlName): string`
+
+Deterministic companion table names — the derivation contract the DDL
+ patches, the seeds and the FE/BE enforcement all share.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| ownerTable | `string` |  |
+| parentFieldSqlName | `string` |  |
+
+### `ReasonOf(parentField): PropertyDecorator`
+
+Marks a plain nullable text/varchar column as the REASON of the named
+ parent field — `@ReasonOf("deleted_at")` on `deleted_at_reason`. When the
+ parent field changes, the write path asks WHY through the merged confirm
+ dialog; the column persists the chosen vocabulary row's `label_key`
+ verbatim so the record is self-contained history (the badge translates
+ through i18n, never dependent on the vocabulary row lifecycle).
+
+ The binding carries the full ratified contract: write-once lifecycle,
+ badge rendering, no form widget, hidden-by-default but toggleable list
+ column, the auto-derived graph/vocabulary companion dict entities, and
+ the write-path interception — all derived, never hand-authored.
+
+ Accepted shape (positive form): a physical, business-owned, NULLABLE
+ text/varchar column — not a key, not a ref, not a partition/retention/
+ audit/deletable/synchronizable/clone facet, not sequence-bound — whose
+ parent is a physical column of the same entity. One reason column per
+ parent field. Anything outside that shape is a boot error at declaration
+ or resolution time, never a runtime surprise.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| parentField | `string` |  |
+
+### `reasonVocabularyTableName(ownerTable, parentFieldSqlName): string`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| ownerTable | `string` |  |
+| parentFieldSqlName | `string` |  |
+
 ### `Ref(entity): PropertyDecorator`
 
 Declares a served-meta reference: the column's value is the uid (uuid)
@@ -6559,6 +6675,20 @@ invariant rather than failing closed).
 |-----------|------|-------------|
 | preset | `FilterPreset` |  |
 | selected | `string \| undefined` |  |
+
+### `resolveReasonVerdict(matched, activeReasonUuids): ReasonVerdict`
+
+The verdict for a matched row given the ACTIVE vocabulary uuids.
+Anti-deadlock fallback: an ask whose effective option set is empty
+degrades to `none` — unreachable through validated writes (orphan
+protection keeps every wired path fed), but a path restored after its
+reasons were deleted can land here, and the protected operation must
+never deadlock because of it.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| matched | `ReasonGraphRow \| null` |  |
+| activeReasonUuids | `readonly string[]` |  |
 
 ### `resolveSourceSchema(root, path): Record<string, unknown> \| undefined`
 
@@ -7186,6 +7316,15 @@ Iterate every property schema a JSON schema declares — nested objects
 |-----------|------|-------------|
 | meta | `T` |  |
 | entityClass | `EntityClass` |  |
+
+### `withReasonCompanions(registry): EntityClass[]`
+
+Registry-level hook: scan every registered entity and append the
+ synthesized companions. Pure — never mutates the input array.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| registry | `readonly EntityClass[]` |  |
 
 ### `writeManifest(manifestPath, manifest): void`
 

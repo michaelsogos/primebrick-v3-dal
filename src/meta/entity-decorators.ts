@@ -305,6 +305,10 @@ type ClassEntityMeta = {
   notColumnKeys: Set<PropertyKey>;
   /** `@AuditTrail()` — entity has audit trail table */
   isAuditable?: boolean;
+  /** Factory-synthesized `@ReasonOf` companion — fixed shape, no source file:
+   *  the schema pipeline resolves its columns through the runtime cascade
+   *  (exact for the factory-controlled shape), never static extraction. */
+  reasonCompanion?: boolean;
   /** `@AuditTrail({retention})` — audit-table retention override (default `"12 months"`) */
   auditRetention?: string;
   /** `@AuditTrailEntity()` — entity IS an audit trail table (read-only audit log) */
@@ -941,6 +945,13 @@ export function IanaOf(instantField: string): PropertyDecorator {
   };
 }
 
+/** Marks a class as a factory-synthesized `@ReasonOf` companion entity.
+ *  Reflection metadata — survives transpilation like every class fact;
+ *  the schema pipeline reads it to pick the runtime-cascade resolution. */
+export function markReasonCompanion(ctor: Function): void {
+  ensureMeta(ctor).reasonCompanion = true;
+}
+
 /** Marks a plain nullable text/varchar column as the REASON of the named
  *  parent field — `@ReasonOf("deleted_at")` on `deleted_at_reason`. When the
  *  parent field changes, the write path asks WHY through the merged confirm
@@ -1351,6 +1362,10 @@ export type EntityPersistenceMeta = {
   tableName: string;
   /** `@AuditTrail()` — entity has audit trail table */
   isAuditable?: boolean;
+  /** Factory-synthesized `@ReasonOf` companion — fixed shape, no source file:
+   *  the schema pipeline resolves its columns through the runtime cascade
+   *  (exact for the factory-controlled shape), never static extraction. */
+  reasonCompanion?: boolean;
   /** `@AuditTrail({retention})` — audit-table retention override (default `"12 months"`) */
   auditRetention?: string;
   /** `@AuditTrailEntity()` — entity IS an audit trail table (read-only audit log) */
@@ -2166,6 +2181,7 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
     tableSchema: effectiveSchema,
     tableName,
     isAuditable: inherited((m) => m.isAuditable),
+    reasonCompanion: inherited((m) => m.reasonCompanion),
     isAuditTrailEntity: inherited((m) => m.isAuditTrailEntity),
     auditTrailChangedByColumn: inherited((m) => m.auditTrailChangedByColumn),
     partition,
