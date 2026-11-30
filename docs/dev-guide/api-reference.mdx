@@ -1822,6 +1822,13 @@ UI configuration for a selection-aware bulk CTA (endpoint-backed op
 |-------|------|-------------|
 | partial | `boolean` | `partial: true` — update semantics: only present keys validated,
  absent required fields skipped. Default false (create semantics). |
+| existing | `Record<string, unknown>` | `existing` — the pre-write row state (merged-record pattern, the
+ `assertTriggerShape` precedent: the predicate stays stateless, the
+ write caller supplies row state). Required to evaluate the
+ `write_once` lifecycle: a write-once column is writable while the
+ row holds no value, frozen forever once set — same-value rewrite
+ and clearing included (no correction path). Absent on create →
+ freeze vacuous (create IS the first write). |
 
 ### `CollaborationMeta`
 
@@ -2136,7 +2143,7 @@ A single validation finding. `path` is the entity field key (or a
 | Field | Type | Description |
 |-------|------|-------------|
 | path | `string` |  |
-| code | `"required" \| "immutable" \| "schema_mismatch" \| "invalid_type" \| "too_small" \| "too_big" \| "invalid_string" \| "invalid_json" \| "not_in_vocab"` |  |
+| code | `"required" \| "immutable" \| "write_once" \| "schema_mismatch" \| "invalid_type" \| "too_small" \| "too_big" \| "invalid_string" \| "invalid_json" \| "not_in_vocab" \| "incomplete_pair"` |  |
 | message | `string` |  |
 
 ### `IAuditableEntity`

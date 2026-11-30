@@ -3138,15 +3138,47 @@ WHERE agg.n > 0`;
     }
     const matchWhere = identityWhere(matchConds, condParamStart);
 
-    // Fetch old record for audit delta (only if audit port is provided)
+    // Write-once freeze — the until-set lifecycle enforced WHERE the
+    // pre-write row state exists (merged-record pattern: the write caller
+    // supplies the row; the same rule surfaces at the validation boundary
+    // via `checkEntityFields` `existing`). Absolute per contract: once a
+    // write-once column holds a value ANY write touching it is rejected —
+    // same-value rewrite and clearing included, no correction path.
+    // A touch = payload key present with a defined value (`undefined`
+    // never reaches the SET clause). The row load becomes UNCONDITIONAL
+    // when a write-once column is touched — it must not piggyback the
+    // audit-conditional fetch, or the freeze would depend on audit wiring.
+    const writeOnceTouched = Object.values(meta.columns).filter(
+      (c) =>
+        c.writeOnce === true &&
+        (finalUpdates as Record<string, unknown>)[c.propertyKey] !== undefined,
+    );
+
+    // Fetch old record for audit delta (only if audit port is provided) —
+    // or unconditionally when the freeze enforcement needs the row state.
     let oldRecord: Record<string, unknown> | null = null;
-    if (auditable && options.audit && actor !== undefined) {
+    if ((auditable && options.audit && actor !== undefined) || writeOnceTouched.length > 0) {
       const oldSql = `SELECT * FROM ${table} WHERE ${identityWhere(matchConds, 1)}`;
       const oldResult = await this.db.query(
         oldSql,
         matchConds.map((c) => jsValueToPgParam(c.value, c.hints)),
       );
       oldRecord = (oldResult.rows[0] as Record<string, unknown>) ?? null;
+    }
+
+    if (writeOnceTouched.length > 0 && oldRecord !== null) {
+      const frozen = writeOnceTouched.filter((c) => {
+        const cur = oldRecord[c.sqlName];
+        return cur !== undefined && cur !== null && cur !== "";
+      });
+      if (frozen.length > 0) {
+        throw new ValidationError(
+          `update: write-once column${frozen.length > 1 ? "s" : ""} ${frozen
+            .map((c) => `${meta.entityClassName}.${c.propertyKey}`)
+            .join(", ")} already ${frozen.length > 1 ? "hold" : "holds"} a value — ` +
+            `the write-once lifecycle is absolute (no correction path)`,
+        );
+      }
     }
 
     // Build WHERE clause with optional version guard for optimistic concurrency
