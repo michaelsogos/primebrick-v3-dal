@@ -64,12 +64,16 @@ import { isAuditableEntity } from "../repository/repository.js";
 import {
   AuditableFieldType,
   CloneFieldType,
+  Column,
   DeletableFieldType,
+  Entity,
   getEntityPersistenceMeta,
   hasAuditTrail,
   isClonableEntity,
+  Key,
   type EntityClass,
 } from "../meta/entity-decorators.js";
+import { reasonGraphTableName, reasonVocabularyTableName } from "../meta/reason-companions.js";
 import { entityDateToApiIso } from "../meta/column-pg-io.js";
 import {
   translateFilterConditions,
@@ -82,6 +86,8 @@ import { enrichAuditDeltaRefs } from "./audit-delta-refs.js";
 import {
   extJsonStringify,
   isColumnFilterable,
+  matchReasonGraphRow,
+  resolveReasonVerdict,
   searchableTextColumns,
   TEXTLIKE_PG_TYPES,
   PAGE_SIZE_MAX,
@@ -404,6 +410,133 @@ async function resolveActorName(repo: Repository, actor: string): Promise<string
   }
   actorNameCache.set(actor, name);
   return name;
+}
+
+// ─── @ReasonOf mandate evaluation (TIC-22/TIC-23) ─────────────────────────
+//
+// The write path evaluates the DESTINATION STATE of the watched field —
+// never the op type: delete and restore are the same machine. The companion
+// tables are fixed-shape templates read through shared shape classes + the
+// `tableName` override — exactly the audit-table precedent (the factory
+// declares them "unchanged, exactly like the audit-table precedent").
+
+@Entity("reason_vocab_read_shape")
+class ReasonVocabReadShape {
+  @Key({ generated: "manual", defaultSql: "uuidv7()" })
+  @Column({ pgType: "uuid" })
+  uuid!: string;
+
+  @Column({ pgType: "varchar", length: 100 })
+  label_key!: string;
+
+  @Column({ pgType: "timestamptz", nullable: true })
+  deleted_at?: Date | null;
+}
+
+@Entity("reason_graph_read_shape")
+class ReasonGraphReadShape {
+  @Key({ generated: "manual", defaultSql: "uuidv7()" })
+  @Column({ pgType: "uuid" })
+  uuid!: string;
+
+  @Column({ pgType: "int4" })
+  sort!: number;
+
+  @Column({ pgType: "jsonb", nullable: true })
+  condition?: unknown;
+
+  @Column({ pgType: "jsonb" })
+  value!: unknown;
+
+  @Column({ pgType: "timestamptz", nullable: true })
+  deleted_at?: Date | null;
+}
+
+/**
+ * evaluateReasonMandates — the write-path enforcement of `@ReasonOf`
+ * mandates. Runs BEFORE the write inside delete/restore (and their bulk
+ * twins): loads the binding's companion graph + vocabulary, evaluates the
+ * destination state through the shared core engine, and returns the FINAL
+ * reasons map the write must carry — enriched (fixed), validated (ask),
+ * or stripped-clean (none). Throws `ValidationError` on mandated-missing,
+ * foreign, or forbidden reasons: the write never happens.
+ */
+async function evaluateReasonMandates(
+  activeRepo: Repository,
+  entity: EntityClass,
+  destination: "delete" | "restore",
+  reasons: Record<string, string | null> | undefined,
+): Promise<Record<string, string | null> | undefined> {
+  const meta = getEntityPersistenceMeta(entity);
+  const deletedAtCol = Object.values(meta.columns).find(
+    (c) => c.deletableType === DeletableFieldType.DELETED_AT,
+  );
+  if (!deletedAtCol) return reasons;
+  const binding = Object.values(meta.columns).find((c) => c.reasonOf === deletedAtCol.sqlName);
+  if (!binding) return reasons;
+
+  const parentField = deletedAtCol.sqlName;
+  const vocabTable = reasonVocabularyTableName(meta.tableName, parentField);
+  const graphTable = reasonGraphTableName(meta.tableName, parentField);
+
+  const [vocabRows, graphRows] = await Promise.all([
+    activeRepo.findAll(ReasonVocabReadShape, null, { tableName: vocabTable }) as Promise<
+      Array<{ uuid: string; label_key: string }>
+    >,
+    activeRepo.findAll(ReasonGraphReadShape, null, { tableName: graphTable }) as Promise<
+      Array<{ sort: number; condition: never; value: never }>
+    >,
+  ]);
+
+  // The destination is a fact of the FIELD, never of the op name.
+  const record: Record<string, unknown> = {
+    [parentField]: destination === "delete" ? new Date() : null,
+  };
+  const matched = matchReasonGraphRow(graphRows as never, record);
+  const verdict = resolveReasonVerdict(
+    matched as never,
+    vocabRows.map((r) => r.uuid),
+  );
+
+  const out: Record<string, string | null> = { ...(reasons ?? {}) };
+
+  if (verdict.kind === "none") {
+    if (out[parentField] != null) {
+      throw new ValidationError(
+        `${meta.entityClassName}.${parentField}: the destination state of this transition mandates no reason — ` +
+          `a provided reason is refused, never silently dropped`,
+      );
+    }
+  } else if (verdict.kind === "fixed") {
+    const fixedRow = vocabRows.find((r) => r.uuid === (verdict as { reason: string }).reason);
+    if (!fixedRow) {
+      throw new ValidationError(
+        `${meta.entityClassName}.${parentField}: the graph fixes a reason that no longer exists in the active vocabulary — ` +
+          `broken configuration, the write is refused`,
+      );
+    }
+    // Silent enrichment — the fixed reason rides the write regardless of input.
+    out[parentField] = fixedRow.label_key;
+  } else {
+    // ask — mandated: missing or foreign reasons are coded validation errors.
+    const provided = out[parentField];
+    if (provided == null) {
+      throw new ValidationError(
+        `${meta.entityClassName}.${parentField}: a reason is required for this transition — ` +
+          `the graph mandates one of the active vocabulary, never a silent write`,
+      );
+    }
+    const valid = vocabRows.some(
+      (r) => (verdict as { options: readonly string[] }).options.includes(r.uuid) && r.label_key === provided,
+    );
+    if (!valid) {
+      throw new ValidationError(
+        `${meta.entityClassName}.${parentField}: reason "${provided}" is outside the matched active vocabulary — ` +
+          `foreign reasons are rejected, the write never lands`,
+      );
+    }
+  }
+  return out;
 }
 
 export function makeTableAuditPort(repo: Repository): AuditPort {
@@ -1092,13 +1225,14 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async delete(uuid, version, reasons) {
+      const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "delete", reasons);
       const row = await (repo as any).delete(cfg.entity, { uuid, version } as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
         returning: projectAllExceptSurrogateId(cfg.entity) as never,
-        reasons,
+        reasons: finalReasons,
       });
       const dto = toDto(row) as unknown as TEntity;
       await fireAfterWrite("delete", dto);
@@ -1106,13 +1240,14 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async restore(uuid, version, reasons) {
+      const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "restore", reasons);
       const row = await (repo as any).restore(cfg.entity, { uuid, version } as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
         returning: projectAllExceptSurrogateId(cfg.entity) as never,
-        reasons,
+        reasons: finalReasons,
       });
       const dto = toDto(row) as unknown as TEntity;
       await fireAfterWrite("restore", dto);
@@ -1161,22 +1296,24 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async bulkDelete(items, reasons) {
+      const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "delete", reasons);
       return (repo as any).deleteMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
-        reasons,
+        reasons: finalReasons,
       });
     },
 
     async bulkRestore(items, reasons) {
+      const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "restore", reasons);
       return (repo as any).restoreMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
-        reasons,
+        reasons: finalReasons,
       });
     },
 

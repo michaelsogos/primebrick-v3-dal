@@ -197,9 +197,11 @@ export type WriteOptions<TEntity extends object = Record<string, unknown>> = {
    * it in the SAME write statement — one write, one audit row, the delta
    * captures the reason for free. A key naming a field with no `@ReasonOf`
    * binding on the entity is a construction error — never a silent no-op.
-   * Bulk writes carry ONE scalar reason for the whole batch.
+   * Bulk writes carry ONE scalar reason for the whole batch. A null value
+   * nulls the column — transitions with a none verdict clear it, so the
+   * column always reflects the current state of the watched field.
    */
-  reasons?: Record<string, string>;
+  reasons?: Record<string, string | null>;
   /**
    * Projection applied to the write's RETURNING clause.
    * - `undefined` (default): every persisted column EXCEPT the identity PK

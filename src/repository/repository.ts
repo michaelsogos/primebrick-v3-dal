@@ -104,11 +104,10 @@ export const REPO_INTERNAL: unique symbol = Symbol("dal-pg:repo-internal");
  */
 function resolveReasonSets(
   meta: ReturnType<typeof getEntityPersistenceMeta>,
-  reasons: Record<string, string> | undefined,
-): Array<{ sqlName: string; value: string }> {
-  if (!reasons) return [];
-  const out: Array<{ sqlName: string; value: string }> = [];
-  for (const [field, value] of Object.entries(reasons)) {
+  reasons: Record<string, string | null> | undefined,
+): Array<{ sqlName: string; value: string | null }> {
+  const out: Array<{ sqlName: string; value: string | null }> = [];
+  for (const [field, value] of Object.entries(reasons ?? {})) {
     const col = Object.values(meta.columns).find((c) => c.reasonOf === field);
     if (!col) {
       throw new ValidationError(
@@ -117,6 +116,17 @@ function resolveReasonSets(
       );
     }
     out.push({ sqlName: col.sqlName, value });
+  }
+  // The column reflects the CURRENT state of the watched field: when the
+  // write transitions `deleted_at` and no reason rides for its binding,
+  // the column is nulled in the same statement — a live row never carries
+  // a stale transition reason (the audit delta preserves the history).
+  const deletedAtCol = Object.values(meta.columns).find((c) => c.deletableType === DeletableFieldType.DELETED_AT);
+  if (deletedAtCol) {
+    const binding = Object.values(meta.columns).find((c) => c.reasonOf === deletedAtCol.sqlName);
+    if (binding && !out.some((r) => r.sqlName === binding.sqlName)) {
+      out.push({ sqlName: binding.sqlName, value: null });
+    }
   }
   return out;
 }
