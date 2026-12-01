@@ -186,11 +186,11 @@ export abstract class DomainService<TEntity extends Record<string, unknown>>
   ): Promise<TEntity> {
     return this.svc.update(uuid, body, tx);
   }
-  delete(uuid: string, version: bigint): Promise<TEntity> {
-    return this.svc.delete(uuid, version);
+  delete(uuid: string, version: bigint, reasons?: Record<string, string>): Promise<TEntity> {
+    return this.svc.delete(uuid, version, reasons);
   }
-  restore(uuid: string, version: bigint): Promise<TEntity> {
-    return this.svc.restore(uuid, version);
+  restore(uuid: string, version: bigint, reasons?: Record<string, string>): Promise<TEntity> {
+    return this.svc.restore(uuid, version, reasons);
   }
   purge(uuid: string, version: bigint): Promise<TEntity> {
     return this.svc.purge(uuid, version);
@@ -198,11 +198,11 @@ export abstract class DomainService<TEntity extends Record<string, unknown>>
   duplicate(uuids: string[]): Promise<DuplicateResult> {
     return this.svc.duplicate(uuids);
   }
-  bulkDelete(items: BulkItem[]): Promise<unknown> {
-    return this.svc.bulkDelete(items);
+  bulkDelete(items: BulkItem[], reasons?: Record<string, string>): Promise<unknown> {
+    return this.svc.bulkDelete(items, reasons);
   }
-  bulkRestore(items: BulkItem[]): Promise<unknown> {
-    return this.svc.bulkRestore(items);
+  bulkRestore(items: BulkItem[], reasons?: Record<string, string>): Promise<unknown> {
+    return this.svc.bulkRestore(items, reasons);
   }
   bulkUpdate(items: BulkUpdateItem[]): Promise<unknown> {
     return this.svc.bulkUpdate(items);
