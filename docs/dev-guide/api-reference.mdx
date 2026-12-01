@@ -487,19 +487,21 @@ is available here.
 | body | `Record<string, unknown> & { version: bigint }` |  |
 | tx | `Repository` |  |
 
-#### `DomainService.delete(uuid, version): Promise<TEntity>`
+#### `DomainService.delete(uuid, version, reasons): Promise<TEntity>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | uuid | `string` |  |
 | version | `bigint` |  |
+| reasons | `Record<string, string>` |  |
 
-#### `DomainService.restore(uuid, version): Promise<TEntity>`
+#### `DomainService.restore(uuid, version, reasons): Promise<TEntity>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | uuid | `string` |  |
 | version | `bigint` |  |
+| reasons | `Record<string, string>` |  |
 
 #### `DomainService.purge(uuid, version): Promise<TEntity>`
 
@@ -514,17 +516,19 @@ is available here.
 |-----------|------|-------------|
 | uuids | `string[]` |  |
 
-#### `DomainService.bulkDelete(items): Promise<unknown>`
+#### `DomainService.bulkDelete(items, reasons): Promise<unknown>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | items | `BulkItem[]` |  |
+| reasons | `Record<string, string>` |  |
 
-#### `DomainService.bulkRestore(items): Promise<unknown>`
+#### `DomainService.bulkRestore(items, reasons): Promise<unknown>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | items | `BulkItem[]` |  |
+| reasons | `Record<string, string>` |  |
 
 #### `DomainService.bulkUpdate(items): Promise<unknown>`
 
@@ -1451,19 +1455,21 @@ is available here.
 | fields | `FieldProjector[] \| null` |  |
 | options | `FindOptions` |  |
 
-#### `SequencesService.delete(uuid, version): Promise<SequenceEntity & Record<string, unknown>>`
+#### `SequencesService.delete(uuid, version, reasons): Promise<SequenceEntity & Record<string, unknown>>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | uuid | `string` |  |
 | version | `bigint` |  |
+| reasons | `Record<string, string>` |  |
 
-#### `SequencesService.restore(uuid, version): Promise<SequenceEntity & Record<string, unknown>>`
+#### `SequencesService.restore(uuid, version, reasons): Promise<SequenceEntity & Record<string, unknown>>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | uuid | `string` |  |
 | version | `bigint` |  |
+| reasons | `Record<string, string>` |  |
 
 #### `SequencesService.purge(uuid, version): Promise<SequenceEntity & Record<string, unknown>>`
 
@@ -1478,17 +1484,19 @@ is available here.
 |-----------|------|-------------|
 | uuids | `string[]` |  |
 
-#### `SequencesService.bulkDelete(items): Promise<unknown>`
+#### `SequencesService.bulkDelete(items, reasons): Promise<unknown>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | items | `BulkItem[]` |  |
+| reasons | `Record<string, string>` |  |
 
-#### `SequencesService.bulkRestore(items): Promise<unknown>`
+#### `SequencesService.bulkRestore(items, reasons): Promise<unknown>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | items | `BulkItem[]` |  |
+| reasons | `Record<string, string>` |  |
 
 #### `SequencesService.bulkUpdate(items): Promise<unknown>`
 
