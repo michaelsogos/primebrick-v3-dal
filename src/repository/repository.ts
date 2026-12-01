@@ -95,6 +95,32 @@ export type Queryable = Pick<Pool, "query"> | Pick<PoolClient, "query">;
 export const REPO_INTERNAL: unique symbol = Symbol("dal-pg:repo-internal");
 
 /** Escape a JS string as a single-quoted SQL literal. */
+/**
+ * resolveReasonSets — the `@ReasonOf` write-wiring resolution. Keys of the
+ * write-options `reasons` map are SOURCE FIELD sqlNames; each resolves to
+ * the derived `{field}_reason` column via decorator meta (`col.reasonOf`).
+ * Fail-closed: a key with no binding on the entity is a construction error,
+ * never a silent no-op — the caller must KNOW the reason was stored.
+ */
+function resolveReasonSets(
+  meta: ReturnType<typeof getEntityPersistenceMeta>,
+  reasons: Record<string, string> | undefined,
+): Array<{ sqlName: string; value: string }> {
+  if (!reasons) return [];
+  const out: Array<{ sqlName: string; value: string }> = [];
+  for (const [field, value] of Object.entries(reasons)) {
+    const col = Object.values(meta.columns).find((c) => c.reasonOf === field);
+    if (!col) {
+      throw new ValidationError(
+        `${meta.entityClassName}: reasons key "${field}" names no @ReasonOf binding on the entity — ` +
+          `the key must be the source field of a declared @ReasonOf; the write is refused, never a silent no-op`,
+      );
+    }
+    out.push({ sqlName: col.sqlName, value });
+  }
+  return out;
+}
+
 function escapeLiteral(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
@@ -3505,6 +3531,14 @@ SELECT * FROM upd`;
       setClauses.push(`${quoteIdent(versionCol.sqlName)} = ${quoteIdent(versionCol.sqlName)} + 1`);
     }
 
+    // @ReasonOf — transition reasons ride the SAME write: each resolved
+    // `{field}_reason` column joins the SET clause, one statement, the
+    // RETURNING delta captures it for the audit trail for free.
+    for (const r of resolveReasonSets(meta, options.reasons)) {
+      setClauses.push(`${quoteIdent(r.sqlName)} = $${values.length + 1}`);
+      values.push(r.value);
+    }
+
     const condParamStart = values.length + 1;
     for (const c of matchConds) {
       values.push(jsValueToPgParam(c.value, c.hints));
@@ -3659,6 +3693,14 @@ SELECT * FROM w`;
     }
     if (versionCol && auditable) {
       setClauses.push(`${quoteIdent(versionCol.sqlName)} = ${quoteIdent(versionCol.sqlName)} + 1`);
+    }
+
+    // @ReasonOf — transition reasons ride the SAME write: each resolved
+    // `{field}_reason` column joins the SET clause, one statement, the
+    // RETURNING delta captures it for the audit trail for free.
+    for (const r of resolveReasonSets(meta, options.reasons)) {
+      setClauses.push(`${quoteIdent(r.sqlName)} = $${values.length + 1}`);
+      values.push(r.value);
     }
 
     const condParamStart = values.length + 1;
@@ -4587,6 +4629,14 @@ WHERE agg.n > 0`;
       }
       if (versionCol && auditable) {
         setClauses.push(`${quoteIdent(versionCol.sqlName)} = ${table}.${quoteIdent(versionCol.sqlName)} + 1`);
+      }
+
+      // @ReasonOf — one scalar reason for the whole batch (ratified Q3):
+      // the resolved `{field}_reason` column joins the SET clause as a
+      // fixed param — the temp table carries keys only and stays untouched.
+      for (const r of resolveReasonSets(meta, (options as WriteOptions).reasons)) {
+        setValues.push(r.value);
+        setClauses.push(`${quoteIdent(r.sqlName)} = $${setValues.length}`);
       }
 
       // Audit snapshot of rows about to be deleted (same transaction)

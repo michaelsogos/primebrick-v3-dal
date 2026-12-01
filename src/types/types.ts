@@ -190,6 +190,17 @@ export type WriteOptions<TEntity extends object = Record<string, unknown>> = {
    */
   conflictKeys?: (keyof TEntity & string)[];
   /**
+   * `@ReasonOf` transition reasons — keyed by the SOURCE FIELD sqlName
+   * (`deleted_at`, never the derived `{field}_reason` column name), the
+   * value is the reason row's `label_key` verbatim. The write path
+   * resolves each key to its derived column via decorator meta and rides
+   * it in the SAME write statement — one write, one audit row, the delta
+   * captures the reason for free. A key naming a field with no `@ReasonOf`
+   * binding on the entity is a construction error — never a silent no-op.
+   * Bulk writes carry ONE scalar reason for the whole batch.
+   */
+  reasons?: Record<string, string>;
+  /**
    * Projection applied to the write's RETURNING clause.
    * - `undefined` (default): every persisted column EXCEPT the identity PK
    *   (`id` bigint — not JSON-safe), aliased to its TS property key.
