@@ -305,12 +305,12 @@ export interface EntityService<TEntity> {
     body: Record<string, unknown> & { version?: bigint },
     tx?: Repository,
   ): Promise<TEntity>;
-  delete(uuid: string, version?: bigint): Promise<TEntity>;
-  restore(uuid: string, version?: bigint): Promise<TEntity>;
+  delete(uuid: string, version?: bigint, reasons?: Record<string, string>): Promise<TEntity>;
+  restore(uuid: string, version?: bigint, reasons?: Record<string, string>): Promise<TEntity>;
   purge(uuid: string, version?: bigint): Promise<TEntity>;
   duplicate(uuids: string[]): Promise<DuplicateResult>;
-  bulkDelete(items: BulkItem[]): Promise<unknown>;
-  bulkRestore(items: BulkItem[]): Promise<unknown>;
+  bulkDelete(items: BulkItem[], reasons?: Record<string, string>): Promise<unknown>;
+  bulkRestore(items: BulkItem[], reasons?: Record<string, string>): Promise<unknown>;
   /** Internal bulk ops — NOT wire actions (no route registers on them):
    *  atomic `updateMany`/`hardDeleteMany` for service-internal batch work
    *  (config batch writes, retention purges). The per-entity bulk gating
@@ -1091,26 +1091,28 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       return dto;
     },
 
-    async delete(uuid, version) {
+    async delete(uuid, version, reasons) {
       const row = await (repo as any).delete(cfg.entity, { uuid, version } as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
         returning: projectAllExceptSurrogateId(cfg.entity) as never,
+        reasons,
       });
       const dto = toDto(row) as unknown as TEntity;
       await fireAfterWrite("delete", dto);
       return dto;
     },
 
-    async restore(uuid, version) {
+    async restore(uuid, version, reasons) {
       const row = await (repo as any).restore(cfg.entity, { uuid, version } as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
         returning: projectAllExceptSurrogateId(cfg.entity) as never,
+        reasons,
       });
       const dto = toDto(row) as unknown as TEntity;
       await fireAfterWrite("restore", dto);
@@ -1158,21 +1160,23 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       return { uuids: results, errors };
     },
 
-    async bulkDelete(items) {
+    async bulkDelete(items, reasons) {
       return (repo as any).deleteMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
+        reasons,
       });
     },
 
-    async bulkRestore(items) {
+    async bulkRestore(items, reasons) {
       return (repo as any).restoreMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
+        reasons,
       });
     },
 

@@ -4981,6 +4981,13 @@ WHERE agg.n > 0`;
         setClauses.push(`${quoteIdent(versionCol.sqlName)} = ${table}.${quoteIdent(versionCol.sqlName)} + 1`);
       }
 
+      // @ReasonOf — symmetric with deleteMany: one scalar reason for the
+      // whole batch rides the SET clause as a fixed param.
+      for (const r of resolveReasonSets(meta, (options as WriteOptions).reasons)) {
+        setValues.push(r.value);
+        setClauses.push(`${quoteIdent(r.sqlName)} = $${setValues.length}`);
+      }
+
       let tmpOldName: string | null = null;
       const auditEnabled = !!(auditable && actor !== undefined && (options as AuditableWriteOptions).audit);
       if (auditEnabled) {
