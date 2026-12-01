@@ -1862,7 +1862,7 @@ export class Repository {
   async distinctAuditActors(
     entity: EntityClass,
     opts?: { page?: number; page_size?: number; search?: string },
-  ): Promise<{ items: { value: string; label: string }[]; total: bigint }> {
+  ): Promise<{ items: { value: string; label: string; group: number }[]; total: bigint }> {
     const meta = getEntityPersistenceMeta(entity);
     const actorCols = Object.values(meta.columns)
       .filter(
@@ -1893,7 +1893,7 @@ export class Repository {
     const page = Math.max(1, opts?.page ?? 1);
     const pageSize = Math.max(1, Math.min(500, opts?.page_size ?? 100));
     const search = opts?.search?.trim() || null;
-    const r = await this.db.query<{ value: unknown; label: unknown; total: unknown }>(
+    const r = await this.db.query<{ value: unknown; label: unknown; group: unknown; total: unknown }>(
       `WITH resolved AS (
          SELECT a.actor AS value,
                 COALESCE(up."display_name", sr."name", a.actor) AS label,
@@ -1910,7 +1910,7 @@ export class Repository {
          LEFT JOIN "public"."service_registry" sr
            ON sr."code" = CASE WHEN a.actor LIKE 'system:%' THEN split_part(a.actor, ':', 2) END
        )
-       SELECT value, label, COUNT(*) OVER() AS total
+       SELECT value, label, grp AS "group", COUNT(*) OVER() AS total
        FROM resolved
        WHERE ($1::text IS NULL OR label ILIKE '%' || $1 || '%' OR value ILIKE '%' || $1 || '%')
        ORDER BY grp ASC, label ASC
@@ -1922,6 +1922,7 @@ export class Repository {
       items: rows.map((row) => ({
         value: String(row.value),
         label: row.label === null || row.label === undefined ? String(row.value) : String(row.label),
+        group: Number(row.group),
       })),
       total: rows.length ? BigInt(rows[0].total as never) : 0n,
     };

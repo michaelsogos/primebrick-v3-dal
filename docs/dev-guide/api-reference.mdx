@@ -942,7 +942,7 @@ Read-only column-usage analysis for a sequence pattern — the
 |-----------|------|-------------|
 | spec | `{ seq: { uuid: string }; table: string; column: string; sez: string \| null; sez2: string \| null; sez3: string \| null; at: Date }` |  |
 
-#### `Repository.distinctAuditActors(entity, opts): Promise<{ items: { value: string; label: string }[]; total: bigint }>`
+#### `Repository.distinctAuditActors(entity, opts): Promise<{ items: { value: string; label: string; group: number }[]; total: bigint }>`
 
 distinctAuditActors — the governed vocabulary behind
 `options_source:"audit.actors"`: DISTINCT values across the entity's
@@ -954,6 +954,11 @@ auditable read already performs. uuid-shaped actors get the profile
 subjects) have no profile row and surface their raw value — the
 vocab is "actors that wrote THIS table", NOT the users table, so a
 plain entity-ref combo could never offer them.
+
+Every item carries its ordering `group` — 1 = resolved person
+(display_name/service name), 2 = unresolved fictitious writer, 3 =
+orphan uuid — the same CASE that drives the ordering, projected so
+consumers never re-derive it client-side (iconography, muting).
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
