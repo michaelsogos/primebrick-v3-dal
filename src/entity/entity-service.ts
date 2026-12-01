@@ -1228,7 +1228,10 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         ...r,
         data: r.data.map((row, i) => ({
           ...row,
-          changed_by_name: row.changed_by_display_name ?? null,
+          // The frozen write-time snapshot is the attribution of record — the live
+          // join is the fallback for legacy rows written before the snapshot existed
+          // (and for nothing else: a live resolution must never rewrite history).
+          changed_by_name: row.changed_by_name ?? row.changed_by_display_name ?? null,
           delta: enrichedDeltas[i] ?? row.delta,
         })),
       };

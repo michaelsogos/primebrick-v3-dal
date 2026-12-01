@@ -137,3 +137,66 @@ describe("audit attribution snapshot — frozen display_name at write time", () 
     expect(row!.changed_by_name).toBeNull();
   });
 });
+
+describe("read path — the audit wire serves the FROZEN snapshot, never the live join", () => {
+  let dal2: InstanceType<typeof Dal>;
+  const pool = () => getTestPool();
+
+  beforeAll(async () => {
+    const connectionString = process.env.DATABASE_URL;
+    dal2 = new Dal({
+      connectionString: connectionString!,
+      schemas: ["public"],
+      max: 5,
+      statementTimeoutMs: 30000,
+      applicationName: "dal-test-audit-snapshot-read",
+    });
+    await setupTestSchema();
+  });
+
+  afterAll(async () => {
+    await dal2?.close();
+  });
+
+  it("renaming the profile after the write must NOT rewrite history — wire serves the original frozen name", async () => {
+    // fresh profile for this test — lifecycle owned inline
+    const uuid = crypto.randomUUID();
+    await pool().query(
+      `INSERT INTO public.user_profiles (uuid, idp_code, display_name) VALUES ($1, $2, $3)`,
+      [uuid, `${MARK}_read`, "Nome Originale"],
+    );
+    try {
+      await dal2.add(SimpleTestEntity, { name: "readpath probe" }, { actor: uuid });
+      // wait for the fire-and-forget audit row
+      const deadline = Date.now() + 5000;
+      let auditUuid: string | undefined;
+      while (Date.now() < deadline && !auditUuid) {
+        const res = await pool().query(
+          `SELECT entity_uuid FROM dal_test_simple_audit WHERE changed_by = $1 ORDER BY changed_at DESC LIMIT 1`,
+          [uuid],
+        );
+        auditUuid = res.rows[0]?.entity_uuid;
+        if (!auditUuid) await new Promise((r) => setTimeout(r, 60));
+      }
+      expect(auditUuid, "audit row landed").toBeTruthy();
+
+      // the person REBRANDS — history must not move
+      await pool().query(`UPDATE public.user_profiles SET display_name = 'Nome Cambiato' WHERE uuid = $1`, [uuid]);
+
+      const svc = dal2.entityService({
+        entity: SimpleTestEntity as never,
+        actor: () => uuid,
+        list: { meta: { columns: [{ key: "name", label_key: "x", type: "text" }] } as never },
+      }) as never as { audit: (u: string, p: number, l: number) => Promise<{ data: { changed_by_name: string | null }[] }> };
+      const page = await svc.audit(auditUuid!, 1, 10);
+      const row = page.data[0];
+      expect(row, "wire row present").toBeTruthy();
+      expect(
+        row!.changed_by_name,
+        "the audit wire must serve the frozen write-time name — the live join rewrites history",
+      ).toBe("Nome Originale");
+    } finally {
+      await pool().query(`DELETE FROM public.user_profiles WHERE uuid = $1`, [uuid]);
+    }
+  });
+});

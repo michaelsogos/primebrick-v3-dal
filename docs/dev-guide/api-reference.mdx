@@ -45,6 +45,12 @@ This entity has NO
 | action | `string` |  |
 | changed_at | `Date` |  |
 | changed_by | `string` |  |
+| changed_by_name | `string \| null` | Frozen write-time snapshot of the actor's display name — the
+ privacy-compliant attribution design: erasing a profile removes the
+ person, never their operational signature (CGUE C-484/24 + art.
+ 17(3)(b)(e) GDPR — legal obligation/legal claims yield). NULL on
+ legacy rows and orphan actors — the read path falls back to the
+ live join / raw value there. |
 | version | `number` |  |
 | delta | `Record<string, { old: unknown; new: unknown }>` |  |
 
@@ -955,11 +961,6 @@ subjects) have no profile row and surface their raw value — the
 vocab is "actors that wrote THIS table", NOT the users table, so a
 plain entity-ref combo could never offer them.
 
-Every item carries its ordering `group` — 1 = resolved person
-(display_name/service name), 2 = unresolved fictitious writer, 3 =
-orphan uuid — the same CASE that drives the ordering, projected so
-consumers never re-derive it client-side (iconography, muting).
-
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | entity | `EntityClass` |  |
@@ -1755,6 +1756,8 @@ The DAL calls `writeAudit` fire-and-forget (`.catch(logger?.error ?? noop)`).
 | action | `string` |  |
 | changed_at | `string` |  |
 | changed_by | `string` |  |
+| changed_by_name | `string \| null` | the write-time frozen attribution snapshot — null only on legacy rows
+ (pre-snapshot writes whose actor was already unresolvable at backfill). |
 | changed_by_display_name | `string \| null` |  |
 | changed_by_idp_code | `string \| null` |  |
 | version | `bigint` |  |
@@ -6030,12 +6033,6 @@ set); `run` resolves the DAL singleton lazily at fire time, so the
 option can be built before `initDal()` runs.
 
 ### `makeTableAuditPort(repo): AuditPort`
-
-`makeTableAuditPort` — writes audit log rows to `{tableName}_audit` via the
-given repository. This is the service-side counterpart of the BE's
-`EntityAuditPort`, minus the Redis/NATS entity-changed markers (those
-belong to gateway collaboration infra). The audit row write itself is
-always performed.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
