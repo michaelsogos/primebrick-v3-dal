@@ -1658,7 +1658,7 @@ Thrown when a validation check fails (e.g. empty updates object, missing actor).
 
 | Property | Type | Description |
 |----------|------|-------------|
-| code | `"VALIDATION"` |  |
+| code | `string` |  |
 
 #### `ValidationError(message)`
 
@@ -3934,7 +3934,7 @@ PG-originated errors and TS-originated errors share the same code.
 Convention: `ERR` + 2 digits. The `ER` class is outside the SQL-standard
 SQLSTATE classes (`00`–`99`), so PostgreSQL accepts it as a custom code.
 
-**Type:** `{ ERR01: "ERR01"; ERR02: "ERR02"; ERR03: "ERR03"; ERR04: "ERR04"; ERR05: "ERR05"; ERR06: "ERR06"; ERR07: "ERR07"; ERR08: "ERR08"; ERR09: "ERR09"; ERR10: "ERR10"; ERR11: "ERR11"; ERR12: "ERR12" }`
+**Type:** `{ ERR01: "ERR01"; ERR02: "ERR02"; ERR03: "ERR03"; ERR04: "ERR04"; ERR05: "ERR05"; ERR06: "ERR06"; ERR07: "ERR07"; ERR08: "ERR08"; ERR09: "ERR09"; ERR10: "ERR10"; ERR11: "ERR11"; ERR12: "ERR12"; ERR13: "ERR13" }`
 
 | Field | Value |
 |-------|-------|
@@ -3950,6 +3950,7 @@ SQLSTATE classes (`00`–`99`), so PostgreSQL accepts it as a custom code.
 | ERR10 | "ERR10" |
 | ERR11 | "ERR11" |
 | ERR12 | "ERR12" |
+| ERR13 | "ERR13" |
 
 ### `decimalFromPG`
 
@@ -4213,6 +4214,16 @@ PostgreSQL `NUMERIC_MIN_SIG_DIGITS` (16). See `pgDivScale`.
 ### `ONE`
 
 **Type:** `Decimal`
+
+### `PAGE_SIZE_MAX`
+
+Hard ceiling on EVERY paged API, by construction — one page of thousands
+of rows is a resource attack, not a list request. The wire tolerates up
+to 250 and REJECTS beyond (fail-closed, ERR13/422) — never silently
+clamps. The FE never asks above 100. Uniform across CRUD and RPC routes:
+import the constant, never restate the number.
+
+**Type:** `250`
 
 ### `PartitionField`
 

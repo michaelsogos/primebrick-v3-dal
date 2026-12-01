@@ -93,6 +93,8 @@ export const DalErrorCodes = {
    * the single-row freeze (ValidationError).
    */
   ERR12: "ERR12",
+  /** Page-size ceiling exceeded — any paged read asked beyond `PAGE_SIZE_MAX` (250). Fail-closed rejection, never a silent clamp. TS-originated `PageSizeExceededError`. HTTP 422. */
+  ERR13: "ERR13",
 } as const;
 
 export type DalErrorCode = (typeof DalErrorCodes)[keyof typeof DalErrorCodes];

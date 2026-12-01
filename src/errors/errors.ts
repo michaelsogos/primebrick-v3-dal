@@ -57,7 +57,22 @@ export class UnknownColumnError extends DalError {
 
 /** Thrown when a validation check fails (e.g. empty updates object, missing actor). */
 export class ValidationError extends DalError {
-  readonly code = "VALIDATION";
+  // typed as `string` (not the literal) so validation specializations can
+  // narrow the wire code — e.g. `PageSizeExceededError` carries ERR13 while
+  // remaining a `ValidationError` for every class-based consumer.
+  readonly code: string = "VALIDATION";
+  constructor(message: string) {
+    super(message);
+  }
+}
+
+/** Page-size ceiling exceeded — carries the ERR13 stable code: the wire
+ *  maps it to 422 (semantic contract violation, never reaches SQL).
+ *  Extends `ValidationError`: a page-size overflow IS a validation failure —
+ *  consumers catching `ValidationError` stay correct, the ERR13 code adds
+ *  wire precision (422 instead of the generic-validation 400). */
+export class PageSizeExceededError extends ValidationError {
+  readonly code = "ERR13";
   constructor(message: string) {
     super(message);
   }

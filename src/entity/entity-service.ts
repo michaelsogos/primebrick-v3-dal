@@ -76,7 +76,7 @@ import {
   type ListFilterCondition,
 } from "../query/list-filters.js";
 import type { AuditPort, FindOptions, TimeoutOverrideOptions, WithDeletedRecords } from "../types/types.js";
-import { NotFoundError, PageOutOfRangeError, ValidationError } from "../errors/errors.js";
+import { NotFoundError, PageOutOfRangeError, PageSizeExceededError, ValidationError } from "../errors/errors.js";
 import { findAuditPage } from "./audit-query.js";
 import { enrichAuditDeltaRefs } from "./audit-delta-refs.js";
 import {
@@ -84,6 +84,7 @@ import {
   isColumnFilterable,
   searchableTextColumns,
   TEXTLIKE_PG_TYPES,
+  PAGE_SIZE_MAX,
   type EntityMeta,
   type MetaColumn,
 } from "@primebrick/core";
@@ -882,11 +883,10 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
   /** Hard ceiling on paged reads — one page of 1000 rows is a resource
    *  attack, not a list request. The FE never asks above 100; the wire
    *  tolerates up to 250 and rejects beyond with a 400. */
-  const PAGE_SIZE_MAX = 250;
   function coercePageSize(v: unknown, name: string, fallback: number): number {
     const n = coercePositiveInt(v, name, fallback);
     if (n > PAGE_SIZE_MAX) {
-      throw new ValidationError(`Invalid ${name} "${String(v)}" — maximum is ${PAGE_SIZE_MAX}`);
+      throw new PageSizeExceededError(`Invalid ${name} "${String(v)}" — maximum is ${PAGE_SIZE_MAX}`);
     }
     return n;
   }
@@ -1206,7 +1206,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       ? {
           async auditActors(q?: { page?: number; page_size?: number; search?: string }) {
             const page = Math.max(1, q?.page ?? 1);
-            const page_size = Math.max(1, Math.min(500, q?.page_size ?? 100));
+            const page_size = coercePageSize(q?.page_size, "page_size", 100);
             const res = await repo.distinctAuditActors(cfg.entity, { ...q, page, page_size });
             return { items: res.items, page, page_size, total: res.total };
           },

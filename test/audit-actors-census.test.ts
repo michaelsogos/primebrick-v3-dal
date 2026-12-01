@@ -172,3 +172,17 @@ describe("audit-actors census — server-side search", () => {
     expect(res.items[0].value).toBe("migration-seed");
   });
 });
+
+describe("audit-actors census — page_size ceiling (ARCH: max 250 by construction)", () => {
+  it("page_size 251 is REJECTED fail-closed with ERR13 — never silently clamped", async () => {
+    await expect(svc.auditActors!({ page: 1, page_size: 251 })).rejects.toMatchObject({
+      code: "ERR13",
+    });
+  });
+
+  it("page_size 250 — the exact ceiling — passes", async () => {
+    const res = await svc.auditActors!({ page: 1, page_size: 250 });
+    expect(res.items.length).toBeGreaterThan(0);
+    expect(Number(res.page_size)).toBe(250);
+  });
+});
