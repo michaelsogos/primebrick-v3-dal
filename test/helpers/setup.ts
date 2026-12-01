@@ -113,6 +113,12 @@ export async function setupTestSchema(): Promise<void> {
   } catch {
     // Column already exists, ignore
   }
+  try {
+    await db.query(`ALTER TABLE dal_test_simple_audit ADD COLUMN IF NOT EXISTS changed_by_name text`);
+    await db.query(`ALTER TABLE dal_test_users_audit ADD COLUMN IF NOT EXISTS changed_by_name text`);
+  } catch {
+    // Column already exists, ignore
+  }
 
   // Test users table (for buildAuditTrailJoins tests)
   await db.query(`

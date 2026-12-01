@@ -374,6 +374,38 @@ export interface EntityService<TEntity> {
  * belong to gateway collaboration infra). The audit row write itself is
  * always performed.
  */
+/** Actor-name resolution for the audit snapshot — one truthful lookup per
+ *  actor per process lifetime: the snapshot freezes the name at write time
+ *  by definition, so a cached resolution is never the wrong value for the
+ *  attribution semantics. uuid-shaped actors resolve via user_profiles;
+ *  fictitious writers (system, migration-*, nats subjects) are
+ *  self-describing — the raw value IS the name; unresolved uuids cache as
+ *  null (the read path falls back there — orphan actors stay orphans). */
+const actorNameCache = new Map<string, string | null>();
+const ACTOR_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function resolveActorName(repo: Repository, actor: string): Promise<string | null> {
+  if (actorNameCache.has(actor)) return actorNameCache.get(actor)!;
+  let name: string | null;
+  if (!ACTOR_UUID_RE.test(actor)) {
+    name = actor;
+  } else {
+    try {
+      const rows = (await repo.findAll(
+        UserProfileRefEntity,
+        [Project.field(field(UserProfileRefEntity, "display_name" as never))],
+        {
+          filters: [Filter.fieldValue(field(UserProfileRefEntity, "uuid" as never), "=", actor)],
+        },
+      )) as unknown as { display_name?: string | null }[];
+      name = rows[0]?.display_name ?? null;
+    } catch {
+      name = null;
+    }
+  }
+  actorNameCache.set(actor, name);
+  return name;
+}
+
 export function makeTableAuditPort(repo: Repository): AuditPort {
   return {
     async writeAudit(params) {
@@ -388,6 +420,10 @@ export function makeTableAuditPort(repo: Repository): AuditPort {
           action: params.action,
           changed_at: params.changedAt,
           changed_by: params.changedBy,
+          // Frozen write-time attribution snapshot — survives profile
+          // erasure by design (see AuditLogEntity.changed_by_name). NULL
+          // for orphan uuids — the read path falls back there.
+          changed_by_name: await resolveActorName(repo, params.changedBy),
           version: params.version,
           delta: params.delta,
         },
