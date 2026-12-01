@@ -1861,7 +1861,8 @@ export class Repository {
    */
   async distinctAuditActors(
     entity: EntityClass,
-  ): Promise<{ value: string; label: string }[]> {
+    opts?: { page?: number; page_size?: number; search?: string },
+  ): Promise<{ items: { value: string; label: string }[]; total: bigint }> {
     const meta = getEntityPersistenceMeta(entity);
     const actorCols = Object.values(meta.columns)
       .filter(
@@ -1871,7 +1872,7 @@ export class Repository {
           c.deletableType === DeletableFieldType.DELETED_BY,
       )
       .map((c) => c.sqlName);
-    if (actorCols.length === 0) return [];
+    if (actorCols.length === 0) return { items: [], total: 0n };
     const table = `${quoteIdent(meta.tableSchema)}.${quoteIdent(meta.tableName)}`;
     const union = actorCols
       .map(
@@ -1884,22 +1885,46 @@ export class Repository {
     // join resolves `system:<code>` writers through the platform registry
     // (the CASE guard keeps other `x:<code>` actors from false-matching) —
     // `migration-*` and other unresolvable writers keep the raw value.
-    const r = await this.db.query<{ value: unknown; label: unknown }>(
-      `SELECT a.actor AS value, COALESCE(up."display_name", sr."name", a.actor) AS label
-       FROM (
-         ${union}
-       ) a
-       LEFT JOIN "public"."user_profiles" up
-         ON a.actor ~ '^[0-9a-fA-F-]{36}$' AND up."uuid"::text = a.actor
-       LEFT JOIN "public"."service_registry" sr
-         ON sr."code" = CASE WHEN a.actor LIKE 'system:%' THEN split_part(a.actor, ':', 2) END
-       ORDER BY label`,
-      [],
+    // Ordering groups (user-ratified 2026-12-01): a computed CASE group —
+    // 1 = resolved display_name, 2 = unresolved non-uuid fictitious writers,
+    // 3 = unresolved uuids — then ORDER BY grp, label: real people never sit
+    // under dead-actor noise, and the ordering survives search filtering
+    // unchanged (WHERE applies before ORDER BY).
+    const page = Math.max(1, opts?.page ?? 1);
+    const pageSize = Math.max(1, Math.min(500, opts?.page_size ?? 100));
+    const search = opts?.search?.trim() || null;
+    const r = await this.db.query<{ value: unknown; label: unknown; total: unknown }>(
+      `WITH resolved AS (
+         SELECT a.actor AS value,
+                COALESCE(up."display_name", sr."name", a.actor) AS label,
+                CASE
+                  WHEN COALESCE(up."display_name", sr."name") IS NOT NULL THEN 1
+                  WHEN a.actor !~ '^[0-9a-fA-F-]{36}$' THEN 2
+                  ELSE 3
+                END AS grp
+         FROM (
+           ${union}
+         ) a
+         LEFT JOIN "public"."user_profiles" up
+           ON a.actor ~ '^[0-9a-fA-F-]{36}$' AND up."uuid"::text = a.actor
+         LEFT JOIN "public"."service_registry" sr
+           ON sr."code" = CASE WHEN a.actor LIKE 'system:%' THEN split_part(a.actor, ':', 2) END
+       )
+       SELECT value, label, COUNT(*) OVER() AS total
+       FROM resolved
+       WHERE ($1::text IS NULL OR label ILIKE '%' || $1 || '%' OR value ILIKE '%' || $1 || '%')
+       ORDER BY grp ASC, label ASC
+       LIMIT $2 OFFSET $3`,
+      [search, pageSize, (page - 1) * pageSize],
     );
-    return (r.rows ?? []).map((row) => ({
-      value: String(row.value),
-      label: row.label === null || row.label === undefined ? String(row.value) : String(row.label),
-    }));
+    const rows = r.rows ?? [];
+    return {
+      items: rows.map((row) => ({
+        value: String(row.value),
+        label: row.label === null || row.label === undefined ? String(row.value) : String(row.label),
+      })),
+      total: rows.length ? BigInt(rows[0].total as never) : 0n,
+    };
   }
 
   /**

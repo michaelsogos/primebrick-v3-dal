@@ -314,7 +314,10 @@ describe("EntityService — auditActors capability", () => {
       list: { searchableKeys: ["name"], filterableKeys: new Set(["name"]) },
     });
     expect(typeof s.auditActors).toBe("function");
-    expect(Array.isArray(await s.auditActors!())).toBe(true);
+    const census = await s.auditActors!();
+    expect(Array.isArray(census.items)).toBe(true);
+    expect(typeof census.page).toBe("number");
+    expect(typeof census.total).toBe("bigint");
   });
 
   it("absent on a non-auditable entity", () => {

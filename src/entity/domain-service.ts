@@ -232,7 +232,7 @@ export abstract class DomainService<TEntity extends Record<string, unknown>>
    *  time crashes the boot). The call itself still resolves lazily. */
   get auditActors() {
     if (!isAuditableEntity(getEntityPersistenceMeta(this.cfg.entity))) return undefined;
-    return () => this.svc.auditActors!();
+    return (q?: { page?: number; page_size?: number; search?: string }) => this.svc.auditActors!(q);
   }
   stream(query: EntityListQuery): AsyncGenerator<TEntity> {
     return this.svc.stream(query);

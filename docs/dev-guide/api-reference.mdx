@@ -942,7 +942,7 @@ Read-only column-usage analysis for a sequence pattern — the
 |-----------|------|-------------|
 | spec | `{ seq: { uuid: string }; table: string; column: string; sez: string \| null; sez2: string \| null; sez3: string \| null; at: Date }` |  |
 
-#### `Repository.distinctAuditActors(entity): Promise<{ value: string; label: string }[]>`
+#### `Repository.distinctAuditActors(entity, opts): Promise<{ items: { value: string; label: string }[]; total: bigint }>`
 
 distinctAuditActors — the governed vocabulary behind
 `options_source:"audit.actors"`: DISTINCT values across the entity's
@@ -958,6 +958,7 @@ plain entity-ref combo could never offer them.
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | entity | `EntityClass` |  |
+| opts | `{ page: number; page_size: number; search: string }` |  |
 
 #### `Repository.truncate(entity, options): Promise<void>`
 
@@ -5539,7 +5540,7 @@ have a type string; surfaces with the column contract use THIS.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| col | `Pick<MetaColumn, "type"> & Partial<Pick<MetaColumn, "options_source">>` |  |
+| col | `Pick<MetaColumn, "type"> & Partial<Pick<MetaColumn, "nullable" \| "options_source">>` |  |
 
 ### `getOperatorsForColumnType(columnType): FilterOperator[]`
 

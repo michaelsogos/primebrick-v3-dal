@@ -340,7 +340,16 @@ export interface EntityService<TEntity> {
    *  PRESENT only when the entity has audit actor columns (`Auditable`
    *  mixin / `auditableType`) — the route registers on this capability,
    *  never on the audit-trail-table flag. */
-  auditActors?(): Promise<{ value: string; label: string }[]>;
+  auditActors?(q?: {
+    page?: number;
+    page_size?: number;
+    search?: string;
+  }): Promise<{
+    items: { value: string; label: string }[];
+    page: number;
+    page_size: number;
+    total: bigint;
+  }>;
   stream(query: EntityListQuery): AsyncGenerator<TEntity>;
   /** The entity's `dict` facet when the class carries `@Dict` — the
    *  entity-router injects it into served meta (`dict`). */
@@ -1195,8 +1204,11 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     // `auditableType` column to DISTINCT over).
     ...(auditable
       ? {
-          async auditActors() {
-            return repo.distinctAuditActors(cfg.entity);
+          async auditActors(q?: { page?: number; page_size?: number; search?: string }) {
+            const page = Math.max(1, q?.page ?? 1);
+            const page_size = Math.max(1, Math.min(500, q?.page_size ?? 100));
+            const res = await repo.distinctAuditActors(cfg.entity, { ...q, page, page_size });
+            return { items: res.items, page, page_size, total: res.total };
           },
         }
       : {}),
