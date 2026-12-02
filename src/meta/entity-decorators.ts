@@ -309,6 +309,10 @@ type ClassEntityMeta = {
    *  the schema pipeline resolves its columns through the runtime cascade
    *  (exact for the factory-controlled shape), never static extraction. */
   reasonCompanion?: boolean;
+  /** Set ONLY on the VOCABULARY companion (never the graph): the binding it
+   *  serves — the write path's orphaning-prevention (TIC-18/TIC-24) resolves
+   *  the sibling graph table from these facts, never from name surgery. */
+  reasonVocabularyOf?: { ownerTable: string; parentField: string };
   /** `@AuditTrail({retention})` — audit-table retention override (default `"12 months"`) */
   auditRetention?: string;
   /** `@AuditTrailEntity()` — entity IS an audit trail table (read-only audit log) */
@@ -952,6 +956,13 @@ export function markReasonCompanion(ctor: Function): void {
   ensureMeta(ctor).reasonCompanion = true;
 }
 
+/** Marks the VOCABULARY companion of a @ReasonOf binding with its binding
+ *  facts — the orphaning-prevention enforcement (TIC-24) is data-driven,
+ *  never name-surgery-driven. Applied by the factory at synthesis time. */
+export function markReasonVocabulary(ctor: Function, ownerTable: string, parentField: string): void {
+  ensureMeta(ctor).reasonVocabularyOf = { ownerTable, parentField };
+}
+
 /** Marks a plain nullable text/varchar column as the REASON of the named
  *  parent field — `@ReasonOf("deleted_at")` on `deleted_at_reason`. When the
  *  parent field changes, the write path asks WHY through the merged confirm
@@ -1366,6 +1377,10 @@ export type EntityPersistenceMeta = {
    *  the schema pipeline resolves its columns through the runtime cascade
    *  (exact for the factory-controlled shape), never static extraction. */
   reasonCompanion?: boolean;
+  /** Set ONLY on the VOCABULARY companion (never the graph): the binding it
+   *  serves — the write path's orphaning-prevention (TIC-18/TIC-24) resolves
+   *  the sibling graph table from these facts, never from name surgery. */
+  reasonVocabularyOf?: { ownerTable: string; parentField: string };
   /** `@AuditTrail({retention})` — audit-table retention override (default `"12 months"`) */
   auditRetention?: string;
   /** `@AuditTrailEntity()` — entity IS an audit trail table (read-only audit log) */
@@ -2182,6 +2197,7 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
     tableName,
     isAuditable: inherited((m) => m.isAuditable),
     reasonCompanion: inherited((m) => m.reasonCompanion),
+    reasonVocabularyOf: inherited((m) => m.reasonVocabularyOf),
     isAuditTrailEntity: inherited((m) => m.isAuditTrailEntity),
     auditTrailChangedByColumn: inherited((m) => m.auditTrailChangedByColumn),
     partition,

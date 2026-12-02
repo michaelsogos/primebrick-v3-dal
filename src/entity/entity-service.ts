@@ -539,6 +539,68 @@ async function evaluateReasonMandates(
   return out;
 }
 
+/**
+ * evaluateReasonAntiOrphan — the write-path orphaning-prevention of
+ * `@ReasonOf` vocabularies (TIC-18 refined semantics, TIC-24 first-class
+ * placement). Runs BEFORE any delete/purge of rows of a vocabulary
+ * companion: for every ACTIVE graph path of the binding, computes the
+ * residual active set the write would leave behind — a path falling from
+ * non-empty to zero active reasons blocks the write with a coded error,
+ * atomically. Legitimate deletions pass through: subset members with
+ * surviving active siblings, partial vocabulary pruning, rows referenced
+ * only by inactive paths. Unknown value kinds are configuration drift —
+ * they neither protect nor block (user responsibility, D7).
+ */
+async function evaluateReasonAntiOrphan(
+  activeRepo: Repository,
+  entity: EntityClass,
+  departingUuids: readonly string[],
+): Promise<void> {
+  const meta = getEntityPersistenceMeta(entity);
+  const binding = meta.reasonVocabularyOf;
+  if (!binding || departingUuids.length === 0) return;
+
+  const vocabTable = reasonVocabularyTableName(binding.ownerTable, binding.parentField);
+  const graphTable = reasonGraphTableName(binding.ownerTable, binding.parentField);
+  const [vocabRows, graphRows] = await Promise.all([
+    activeRepo.findAll(ReasonVocabReadShape, null, { tableName: vocabTable }) as Promise<Array<{ uuid: string }>>,
+    activeRepo.findAll(ReasonGraphReadShape, null, { tableName: graphTable }) as Promise<Array<{ value: unknown }>>,
+  ]);
+
+  // Reads are active-only by construction (deleted_at auto-exclusion). The
+  // residual set is what survives of THAT set — rows already inactive never
+  // mattered, so purge-inactive and double-delete cases fall out naturally.
+  const activeBefore = new Set(vocabRows.map((r) => r.uuid));
+  const departing = new Set(departingUuids);
+  const residual = new Set([...activeBefore].filter((u) => !departing.has(u)));
+
+  const orphans = (before: number, after: number): boolean => before > 0 && after === 0;
+
+  for (const row of graphRows) {
+    const value = row.value as { kind?: unknown; reason?: unknown; reasons?: unknown } | null;
+    if (!value || typeof value !== "object") continue;
+    let orphaned = false;
+    if (value.kind === "fixed" && typeof value.reason === "string") {
+      orphaned = orphans(activeBefore.has(value.reason) ? 1 : 0, residual.has(value.reason) ? 1 : 0);
+    } else if (value.kind === "subset" && Array.isArray(value.reasons)) {
+      const members = value.reasons.filter((u): u is string => typeof u === "string");
+      orphaned = orphans(
+        members.filter((u) => activeBefore.has(u)).length,
+        members.filter((u) => residual.has(u)).length,
+      );
+    } else if (value.kind === "all") {
+      orphaned = orphans(activeBefore.size, residual.size);
+    }
+    if (orphaned) {
+      throw new ValidationError(
+        `${meta.tableName}: the deletion would orphan an active reason-graph path — ` +
+          `the batch removes the last active reason the path can answer with. ` +
+          `Remove the path first, or keep one active reason: the write is refused, nothing was deleted`,
+      );
+    }
+  }
+}
+
 export function makeTableAuditPort(repo: Repository): AuditPort {
   return {
     async writeAudit(params) {
@@ -1225,6 +1287,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async delete(uuid, version, reasons) {
+      await evaluateReasonAntiOrphan(repo, cfg.entity, [uuid]);
       const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "delete", reasons);
       const row = await (repo as any).delete(cfg.entity, { uuid, version } as never, {
         actor: actor(),
@@ -1255,6 +1318,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async purge(uuid, version) {
+      await evaluateReasonAntiOrphan(repo, cfg.entity, [uuid]);
       const row = await (repo as any).hardDelete(cfg.entity, { uuid, version } as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
@@ -1296,6 +1360,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async bulkDelete(items, reasons) {
+      await evaluateReasonAntiOrphan(repo, cfg.entity, items.map((i) => i.uuid));
       const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "delete", reasons);
       return (repo as any).deleteMany(cfg.entity, items as never, {
         actor: actor(),
@@ -1327,6 +1392,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async bulkPurge(items) {
+      await evaluateReasonAntiOrphan(repo, cfg.entity, items.map((i) => i.uuid));
       return (repo as any).hardDeleteMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),

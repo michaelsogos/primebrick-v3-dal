@@ -30,6 +30,7 @@ import {
   getEntityPersistenceMeta,
   getTableName,
   markReasonCompanion,
+  markReasonVocabulary,
 } from "./entity-decorators.js";
 
 /** Deterministic companion table names — the derivation contract the DDL
@@ -76,6 +77,8 @@ export function deriveReasonCompanionEntities(owner: EntityClass): EntityClass[]
     const vocab = synthesizeDictSubclass(vocabTable, `${pascal(vocabTable)}Entity`);
     /** The i18n key the badge translates — exactly the customer_types shape. */
     Column({ length: 100, nullable: false })(vocab.prototype, "label_key");
+    // The binding facts the write-path orphaning-prevention resolves (TIC-24).
+    markReasonVocabulary(vocab, ownerTable, parentSql);
     out.push(vocab);
   }
   return out;
