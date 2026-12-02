@@ -198,7 +198,15 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       // serves the capture binding naming its reason column: writes moving
       // this field are reason-captured through the merged confirm dialog.
       ...(reasonByParent.has(col.key)
-        ? { reason_capture: { record_reason_field: reasonByParent.get(col.key)! } }
+        ? { reason_capture: {
+          record_reason_field: reasonByParent.get(col.key)!,
+          // Authored capture-question override (meta-layer, keyed by the
+          // parent field) — carried verbatim when the dev authors one;
+          // the FE falls back to the platform default otherwise.
+          ...((meta as { reason_questions?: Record<string, string> }).reason_questions?.[col.key]
+            ? { capture_label_key: (meta as { reason_questions?: Record<string, string> }).reason_questions![col.key] }
+            : {}),
+        }}
         : {}),
       // `@WriteOnce` — the lifecycle is a class fact like `managed`/
       // `system_generated`: served `write_once` derives, never authored.
