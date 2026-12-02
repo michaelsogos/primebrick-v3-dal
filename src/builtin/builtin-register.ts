@@ -15,6 +15,7 @@
  */
 
 import { builtinSequenceEntityDecl, builtinSequenceNav, builtinSequenceRpc, type BuiltinDeclCtx } from "./sequence-decl.js";
+import { reasonCompanionEntityDecls } from "./reason-companions-decl.js";
 
 export const BUILTIN_DECL_REGISTRY_KEY = Symbol.for("primebrick.builtin-entity-decl-factories");
 
@@ -64,4 +65,13 @@ registerBuiltinEntityDeclFactory({
   make: (ctx) => [builtinSequenceEntityDecl(ctx)],
   rpc: (ctx) => builtinSequenceRpc(ctx),
   nav: (ctx) => builtinSequenceNav(ctx),
+});
+
+// `@ReasonOf` companions — the L1 graph + L2 vocabulary dict pages mount by
+// construction for every binding the service's entity registry recorded.
+// No nav/rpc contribution: dict leaves derive inside `deriveEntityNav`
+// from the `dict` facet alone (DictEntityBase carries `@Dict`).
+registerBuiltinEntityDeclFactory({
+  id: "dal.reason-companions",
+  make: (ctx) => reasonCompanionEntityDecls(ctx),
 });
