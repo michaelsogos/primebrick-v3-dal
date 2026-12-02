@@ -129,6 +129,14 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
     if (phys.ianaOf !== undefined) ianaZoneByInstant.set(phys.ianaOf, sqlName);
   }
 
+  // `@ReasonOf` class bindings — parent sqlName → reason sqlName. The served
+  // `reason_capture` reverse facet derives on the PARENT column (D2: mirrors
+  // `datetime_iana_toggle` exactly); the class owns the binding.
+  const reasonByParent = new Map<string, string>();
+  for (const [sqlName, phys] of Object.entries(persistence.columns)) {
+    if (phys.reasonOf !== undefined) reasonByParent.set(phys.reasonOf, sqlName);
+  }
+
   const injectDerived = (col: MetaColumn): MetaColumn => {
     const phys = persistence.columns[col.key];
     if (!phys) return col;
@@ -185,6 +193,12 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       // its zone column; never authored by hand.
       ...(ianaZoneByInstant.has(col.key)
         ? { datetime_iana_toggle: { record_iana_field: ianaZoneByInstant.get(col.key)! } }
+        : {}),
+      // `@ReasonOf` reverse facet — the parent column (the watched field)
+      // serves the capture binding naming its reason column: writes moving
+      // this field are reason-captured through the merged confirm dialog.
+      ...(reasonByParent.has(col.key)
+        ? { reason_capture: { record_reason_field: reasonByParent.get(col.key)! } }
         : {}),
       // `@WriteOnce` — the lifecycle is a class fact like `managed`/
       // `system_generated`: served `write_once` derives, never authored.

@@ -1721,6 +1721,18 @@ describe("@ReasonOf served-meta derivation", () => {
     expect(parent.type).toBe("datetime");
   });
 
+  it("serves reason_capture on the parent column — the reverse facet naming its reason column (D2, mirrors datetime_iana_toggle)", () => {
+    const out = withColumnConstraints(reasonCustomerMeta(), CcReasonCustomerEntity);
+    const parent = out.columns.find((c) => c.key === "deleted_at")!;
+    expect(parent.reason_capture).toEqual({ record_reason_field: "deleted_at_reason" });
+    // the reason column never carries the facet itself — the binding is
+    // served on the watched field, mirroring the iana toggle contract.
+    const reason = out.columns.find((c) => c.key === "deleted_at_reason")!;
+    expect(reason.reason_capture).toBeUndefined();
+    // unrelated columns never carry it either
+    expect(out.columns.find((c) => c.key === "name")!.reason_capture).toBeUndefined();
+  });
+
   it("an authored entry must carry type:badge — a mismatch is a physical lie", () => {
     const meta = reasonCustomerMeta();
     meta.columns.push({ key: "deleted_at_reason", label_key: "x.dar", type: "text", order: 30 } as never);
