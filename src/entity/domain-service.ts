@@ -116,6 +116,14 @@ export abstract class DomainService<TEntity extends Record<string, unknown>>
     return getEntityPersistenceMeta(this.cfg.entity).tableName;
   }
 
+  /** The `@ReasonOf` companion binding facts when the entity IS a
+   *  synthesized companion — the sdk nav derivation builds the vertical
+   *  settings path `/{ownerTable}/{parentField}/{reasons|reason_graphs}`
+   *  from them (TIC-26); undefined on every non-companion entity. */
+  get reasonCompanionFacet() {
+    return getEntityPersistenceMeta(this.cfg.entity).reasonCompanionOf;
+  }
+
   /** `@AuditTrail()` on the entity class — the entity HAS an audit-trail
    *  table. The router derives `collaboration.enabled` from this; never
    *  restated in the decl. */

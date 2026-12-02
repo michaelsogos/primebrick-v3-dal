@@ -206,6 +206,7 @@ export {
   DeletedRecordConflictError,
   PageOutOfRangeError,
   BulkTimeoutError,
+  ReasonOrphaningError,
 } from "./errors/errors.js";
 
 // Error codes (optimistic concurrency control)

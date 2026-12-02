@@ -74,7 +74,7 @@ class OrphanOwner {
 }
 
 const VOCAB = "dal_test_orphan_owner_deleted_at_reasons";
-const GRAPH = "dal_test_orphan_owner_deleted_at_reason_graph";
+const GRAPH = "dal_test_orphan_owner_deleted_at_reason_graphs";
 
 const DDL = `
   CREATE TABLE IF NOT EXISTS dal_test_orphan_owner (

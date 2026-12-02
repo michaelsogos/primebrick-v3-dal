@@ -36,7 +36,7 @@ import {
 /** Deterministic companion table names — the derivation contract the DDL
  *  patches, the seeds and the FE/BE enforcement all share. */
 export const reasonGraphTableName = (ownerTable: string, parentFieldSqlName: string): string =>
-  `${ownerTable}_${parentFieldSqlName}_reason_graph`;
+  `${ownerTable}_${parentFieldSqlName}_reason_graphs`;
 export const reasonVocabularyTableName = (ownerTable: string, parentFieldSqlName: string): string =>
   `${ownerTable}_${parentFieldSqlName}_reasons`;
 
@@ -81,7 +81,7 @@ export function reasonCompanionBindings(): readonly ReasonCompanionBinding[] {
   return [...REASON_BINDINGS.values()];
 }
 
-function synthesizeDictSubclass(table: string, className: string): EntityClass {
+function synthesizeDictSubclass(table: string, className: string, companionOf: { ownerTable: string; parentField: string; kind: "vocab" | "graph" }): EntityClass {
   const cls = class extends DictEntityBase {};
   Object.defineProperty(cls, "name", { value: className });
   /** NO schema pin — the companion resolves exactly like its owner: domain
@@ -91,7 +91,7 @@ function synthesizeDictSubclass(table: string, className: string): EntityClass {
    *  fallback ("public") would bake into the companion as a pin —
    *  SchemaDomainViolationError at boot (prova del 9 2026-12-02). */
   Entity(table)(cls);
-  markReasonCompanion(cls);
+  markReasonCompanion(cls, companionOf);
   return cls as unknown as EntityClass;
 }
 
@@ -108,7 +108,7 @@ export function deriveReasonCompanionEntities(owner: EntityClass): EntityClass[]
     const parentSql = col.reasonOf;
 
     const graphTable = reasonGraphTableName(ownerTable, parentSql);
-    const graph = synthesizeDictSubclass(graphTable, `${pascal(graphTable)}Entity`);
+    const graph = synthesizeDictSubclass(graphTable, `${pascal(graphTable)}Entity`, { ownerTable, parentField: parentSql, kind: "graph" });
     /** The transition condition — null means the catch-all default case. */
     Column({ pgType: "jsonb", nullable: true })(graph.prototype, "condition");
     /** The polymorphic outcome: none | fixed(uuid) | subset(uuid[]) | all. */
@@ -116,7 +116,7 @@ export function deriveReasonCompanionEntities(owner: EntityClass): EntityClass[]
     out.push(graph);
 
     const vocabTable = reasonVocabularyTableName(ownerTable, parentSql);
-    const vocab = synthesizeDictSubclass(vocabTable, `${pascal(vocabTable)}Entity`);
+    const vocab = synthesizeDictSubclass(vocabTable, `${pascal(vocabTable)}Entity`, { ownerTable, parentField: parentSql, kind: "vocab" });
     /** The i18n key the badge translates — exactly the customer_types shape. */
     Column({ length: 100, nullable: false })(vocab.prototype, "label_key");
     // The binding facts the write-path orphaning-prevention resolves (TIC-24).

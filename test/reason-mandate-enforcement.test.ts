@@ -99,7 +99,7 @@ const DDL = `
     deleted_at timestamptz,
     deleted_by text
   );
-  CREATE TABLE IF NOT EXISTS dal_test_mandate_deleted_at_reason_graph (
+  CREATE TABLE IF NOT EXISTS dal_test_mandate_deleted_at_reason_graphs (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     uuid       uuid NOT NULL DEFAULT uuidv7(),
     code       varchar(50) NOT NULL,
@@ -127,9 +127,9 @@ async function insertRow(code: string): Promise<{ uuid: string; version: bigint 
 
 async function seedGraphAskAll(): Promise<void> {
   const db = getTestPool();
-  await db.query("TRUNCATE dal_test_mandate_deleted_at_reason_graph");
+  await db.query("TRUNCATE dal_test_mandate_deleted_at_reason_graphs");
   await db.query(
-    `INSERT INTO dal_test_mandate_deleted_at_reason_graph (code, sort, condition, value, created_by, updated_by)
+    `INSERT INTO dal_test_mandate_deleted_at_reason_graphs (code, sort, condition, value, created_by, updated_by)
      VALUES ('delete-branch', 1, $1, $2, 'test', 'test')`,
     [JSON.stringify({ field: "deleted_at", op: "IS NOT NULL" }), JSON.stringify({ kind: "all" })],
   );
@@ -232,7 +232,7 @@ describe("reason-mandate-enforcement — the write path evaluates the destinatio
     const vocabRow = await db.query(
       "SELECT uuid FROM dal_test_mandate_deleted_at_reasons WHERE code = 'duplicate'",
     );
-    await db.query("UPDATE dal_test_mandate_deleted_at_reason_graph SET value = $1", [
+    await db.query("UPDATE dal_test_mandate_deleted_at_reason_graphs SET value = $1", [
       JSON.stringify({ kind: "fixed", reason: vocabRow.rows[0].uuid }),
     ]);
 

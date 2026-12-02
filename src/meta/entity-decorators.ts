@@ -309,6 +309,11 @@ type ClassEntityMeta = {
    *  the schema pipeline resolves its columns through the runtime cascade
    *  (exact for the factory-controlled shape), never static extraction. */
   reasonCompanion?: boolean;
+  /** The binding facts a companion serves — set on BOTH companions (vocab
+   *  and graph): the nav derivation builds the vertical settings path
+   *  `/{ownerTable}/{parentField}/{reasons|reason_graphs}` from them
+   *  (TIC-26), never from name surgery. */
+  reasonCompanionOf?: { ownerTable: string; parentField: string; kind: "vocab" | "graph" };
   /** Set ONLY on the VOCABULARY companion (never the graph): the binding it
    *  serves — the write path's orphaning-prevention (TIC-18/TIC-24) resolves
    *  the sibling graph table from these facts, never from name surgery. */
@@ -952,8 +957,9 @@ export function IanaOf(instantField: string): PropertyDecorator {
 /** Marks a class as a factory-synthesized `@ReasonOf` companion entity.
  *  Reflection metadata — survives transpilation like every class fact;
  *  the schema pipeline reads it to pick the runtime-cascade resolution. */
-export function markReasonCompanion(ctor: Function): void {
+export function markReasonCompanion(ctor: Function, of?: { ownerTable: string; parentField: string; kind: "vocab" | "graph" }): void {
   ensureMeta(ctor).reasonCompanion = true;
+  if (of) ensureMeta(ctor).reasonCompanionOf = of;
 }
 
 /** Marks the VOCABULARY companion of a @ReasonOf binding with its binding
@@ -1377,6 +1383,11 @@ export type EntityPersistenceMeta = {
    *  the schema pipeline resolves its columns through the runtime cascade
    *  (exact for the factory-controlled shape), never static extraction. */
   reasonCompanion?: boolean;
+  /** The binding facts a companion serves — set on BOTH companions (vocab
+   *  and graph): the nav derivation builds the vertical settings path
+   *  `/{ownerTable}/{parentField}/{reasons|reason_graphs}` from them
+   *  (TIC-26), never from name surgery. */
+  reasonCompanionOf?: { ownerTable: string; parentField: string; kind: "vocab" | "graph" };
   /** Set ONLY on the VOCABULARY companion (never the graph): the binding it
    *  serves — the write path's orphaning-prevention (TIC-18/TIC-24) resolves
    *  the sibling graph table from these facts, never from name surgery. */

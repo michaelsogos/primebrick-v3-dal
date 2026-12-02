@@ -40,7 +40,7 @@ describe("deriveReasonCompanionEntities", () => {
   });
 
   it("names the tables deterministically from the owning table + parent field", () => {
-    expect(byTable("rc_customers_deleted_at_reason_graph")).toBeDefined();
+    expect(byTable("rc_customers_deleted_at_reason_graphs")).toBeDefined();
     expect(byTable("rc_customers_deleted_at_reasons")).toBeDefined();
   });
 
@@ -57,7 +57,7 @@ describe("deriveReasonCompanionEntities", () => {
   });
 
   it("the graph carries condition jsonb nullable + value jsonb not null on the dict base", () => {
-    const graph = getEntityPersistenceMeta(byTable("rc_customers_deleted_at_reason_graph")!);
+    const graph = getEntityPersistenceMeta(byTable("rc_customers_deleted_at_reason_graphs")!);
     expect(graph.columns.condition.inferredPgType).toBe("jsonb");
     expect(graph.columns.condition.nullable).toBe(true);
     expect(graph.columns.value.inferredPgType).toBe("jsonb");

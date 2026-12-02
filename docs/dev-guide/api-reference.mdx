@@ -721,6 +721,24 @@ Code: `PAGE_OUT_OF_RANGE`. TS-originated. HTTP 400.
 | message | `string` |  |
 | detail | `unknown` |  |
 
+### `ReasonOrphaningError`
+
+Reason-vocabulary write refused because it would orphan an active
+ reason-graph path — carries the ERR14 stable code: consumers (the FE
+ dialog, bulk runners) branch on the literal to explain WHY the delete
+ is refused. Extends `ValidationError`: an orphaning write IS a
+ validation failure — the write is refused before any row lands.
+
+| Property | Type | Description |
+|----------|------|-------------|
+| code | `"ERR14"` |  |
+
+#### `ReasonOrphaningError(message)`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| message | `string` |  |
+
 ### `RecordVanishedError`
 
 Thrown when an auditable-entity write matches zero rows AND a disambiguation
@@ -3950,7 +3968,7 @@ PG-originated errors and TS-originated errors share the same code.
 Convention: `ERR` + 2 digits. The `ER` class is outside the SQL-standard
 SQLSTATE classes (`00`–`99`), so PostgreSQL accepts it as a custom code.
 
-**Type:** `{ ERR01: "ERR01"; ERR02: "ERR02"; ERR03: "ERR03"; ERR04: "ERR04"; ERR05: "ERR05"; ERR06: "ERR06"; ERR07: "ERR07"; ERR08: "ERR08"; ERR09: "ERR09"; ERR10: "ERR10"; ERR11: "ERR11"; ERR12: "ERR12"; ERR13: "ERR13" }`
+**Type:** `{ ERR01: "ERR01"; ERR02: "ERR02"; ERR03: "ERR03"; ERR04: "ERR04"; ERR05: "ERR05"; ERR06: "ERR06"; ERR07: "ERR07"; ERR08: "ERR08"; ERR09: "ERR09"; ERR10: "ERR10"; ERR11: "ERR11"; ERR12: "ERR12"; ERR13: "ERR13"; ERR14: "ERR14" }`
 
 | Field | Value |
 |-------|-------|
@@ -3967,6 +3985,7 @@ SQLSTATE classes (`00`–`99`), so PostgreSQL accepts it as a custom code.
 | ERR11 | "ERR11" |
 | ERR12 | "ERR12" |
 | ERR13 | "ERR13" |
+| ERR14 | "ERR14" |
 
 ### `decimalFromPG`
 

@@ -78,6 +78,18 @@ export class PageSizeExceededError extends ValidationError {
   }
 }
 
+/** Reason-vocabulary write refused because it would orphan an active
+ *  reason-graph path — carries the ERR14 stable code: consumers (the FE
+ *  dialog, bulk runners) branch on the literal to explain WHY the delete
+ *  is refused. Extends `ValidationError`: an orphaning write IS a
+ *  validation failure — the write is refused before any row lands. */
+export class ReasonOrphaningError extends ValidationError {
+  readonly code = "ERR14";
+  constructor(message: string) {
+    super(message);
+  }
+}
+
 /**
  * Thrown when an auditable-entity write (update/upsert-ON-CONFLICT/delete/restore/hardDelete)
  * is attempted without a `version` field in the payload.

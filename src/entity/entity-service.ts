@@ -80,7 +80,7 @@ import {
   type ListFilterCondition,
 } from "../query/list-filters.js";
 import type { AuditPort, FindOptions, TimeoutOverrideOptions, WithDeletedRecords } from "../types/types.js";
-import { NotFoundError, PageOutOfRangeError, PageSizeExceededError, ValidationError } from "../errors/errors.js";
+import { NotFoundError, PageOutOfRangeError, PageSizeExceededError, ReasonOrphaningError, ValidationError } from "../errors/errors.js";
 import { findAuditPage } from "./audit-query.js";
 import { enrichAuditDeltaRefs } from "./audit-delta-refs.js";
 import {
@@ -592,7 +592,7 @@ async function evaluateReasonAntiOrphan(
       orphaned = orphans(activeBefore.size, residual.size);
     }
     if (orphaned) {
-      throw new ValidationError(
+      throw new ReasonOrphaningError(
         `${meta.tableName}: the deletion would orphan an active reason-graph path — ` +
           `the batch removes the last active reason the path can answer with. ` +
           `Remove the path first, or keep one active reason: the write is refused, nothing was deleted`,

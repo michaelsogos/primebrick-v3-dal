@@ -38,7 +38,7 @@ describe("buildEntitySnapshot with synthesized companions", () => {
     // The strict path throws "No type information for code" pre-fix: the
     // companion class names exist in no source file.
     const snapshot = buildEntitySnapshot([SnapCustomerEntity, ...companions], { annotations });
-    const graph = snapshot.tables["public.snap_customers_deleted_at_reason_graph"];
+    const graph = snapshot.tables["public.snap_customers_deleted_at_reason_graphs"];
     const vocab = snapshot.tables["public.snap_customers_deleted_at_reasons"];
     expect(graph).toBeDefined();
     expect(vocab).toBeDefined();
