@@ -45,6 +45,10 @@ jobs:
           ref: develop
           path: primebrick-v3-sdk
 
+      - name: Verify release invariant (tag == package.json version)
+        working-directory: primebrick-dal-v3
+        run: node ../primebrick-v3-sdk/scripts/verify-release-invariant.mjs
+
       - name: Setup bun (check-standards)
         uses: oven-sh/setup-bun@v2
 
