@@ -65,7 +65,7 @@ export type ListFilterOptions = {
  * columns are CAST to text by the builder). IS/IS NOT only bind
  * null/boolean (enforced downstream). Calculated/virtual columns carry
  * no provable pg type — skipped rather than over-rejected. */
-const VALUE_UNCHECKED_OPS = new Set(["LIKE", "ILIKE", "IS", "IS NOT"]);
+const VALUE_UNCHECKED_OPS = new Set(["LIKE", "ILIKE", "IS", "IS NOT", "IS NULL", "IS NOT NULL"]);
 
 const INT_PG = new Set(["int2", "int4", "int8", "smallint", "integer", "bigint", "serial", "bigserial", "oid"]);
 const NUMERIC_PG = new Set(["numeric", "decimal", "real", "double precision", "float4", "float8", "money"]);
@@ -120,6 +120,8 @@ const DEFAULT_VALID_OPS: ReadonlySet<string> = new Set([
   "BETWEEN",
   "IS",
   "IS NOT",
+  "IS NULL",
+  "IS NOT NULL",
 ]);
 
 export function translateFilterConditions(
@@ -151,6 +153,17 @@ export function translateFilterConditions(
     }
 
     let value: unknown = cond.value;
+    // Null-test wire ops normalize onto the downstream IS/IS NOT + null
+    // machinery (the query builder emits exact SQL for those). The operator
+    // owns the semantics — a stray wire value is ignored, never consulted.
+    let op = cond.op;
+    if (cond.op === "IS NULL") {
+      op = "IS";
+      value = null;
+    } else if (cond.op === "IS NOT NULL") {
+      op = "IS NOT";
+      value = null;
+    }
 
     if ((cond.op === "ILIKE" || cond.op === "LIKE") && typeof value === "string" && !value.includes("%")) {
       value = options.escapeIlike ? options.escapeIlike(value) : `%${value}%`;
@@ -178,7 +191,7 @@ export function translateFilterConditions(
       if (pgType) assertFilterValueType(cond.field, value, pgType);
     }
 
-    exprs.push(Filter.fieldValue(field(entity, cond.field as never), cond.op as SqlOperator, value, connector));
+    exprs.push(Filter.fieldValue(field(entity, cond.field as never), op as SqlOperator, value, connector));
   }
 
   if (exprs.length === 0) return null;

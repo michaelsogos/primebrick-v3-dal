@@ -34,6 +34,9 @@ export interface AuditRow {
   action: string;
   changed_at: string;
   changed_by: string;
+  /** the write-time frozen attribution snapshot — null only on legacy rows
+   *  (pre-snapshot writes whose actor was already unresolvable at backfill). */
+  changed_by_name: string | null;
   changed_by_display_name: string | null;
   changed_by_idp_code: string | null;
   version: bigint;
@@ -82,6 +85,7 @@ export async function findAuditPage(
       Project.field(field(AuditLogEntity, "action")),
       Project.field(field(AuditLogEntity, "changed_at")),
       Project.field(field(AuditLogEntity, "changed_by")),
+      Project.field(field(AuditLogEntity, "changed_by_name")),
       Project.field(field(AuditLogEntity, "version")),
       Project.field(field(AuditLogEntity, "delta")),
       ...projections,
@@ -108,6 +112,7 @@ export async function findAuditPage(
           ? entityDateToApiIso(row.changed_at)
           : (row.changed_at as string),
       changed_by: row.changed_by as string,
+      changed_by_name: (row.changed_by_name as string | null) ?? null,
       changed_by_display_name: (row.changed_by_display_name as string | null) ?? null,
       changed_by_idp_code: (row.changed_by_idp_code as string | null) ?? null,
       version: row.version as bigint,

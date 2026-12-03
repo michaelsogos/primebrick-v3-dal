@@ -95,6 +95,42 @@ export type Queryable = Pick<Pool, "query"> | Pick<PoolClient, "query">;
 export const REPO_INTERNAL: unique symbol = Symbol("dal-pg:repo-internal");
 
 /** Escape a JS string as a single-quoted SQL literal. */
+/**
+ * resolveReasonSets — the `@ReasonOf` write-wiring resolution. Keys of the
+ * write-options `reasons` map are SOURCE FIELD sqlNames; each resolves to
+ * the derived `{field}_reason` column via decorator meta (`col.reasonOf`).
+ * Fail-closed: a key with no binding on the entity is a construction error,
+ * never a silent no-op — the caller must KNOW the reason was stored.
+ */
+function resolveReasonSets(
+  meta: ReturnType<typeof getEntityPersistenceMeta>,
+  reasons: Record<string, string | null> | undefined,
+): Array<{ sqlName: string; value: string | null }> {
+  const out: Array<{ sqlName: string; value: string | null }> = [];
+  for (const [field, value] of Object.entries(reasons ?? {})) {
+    const col = Object.values(meta.columns).find((c) => c.reasonOf === field);
+    if (!col) {
+      throw new ValidationError(
+        `${meta.entityClassName}: reasons key "${field}" names no @ReasonOf binding on the entity — ` +
+          `the key must be the source field of a declared @ReasonOf; the write is refused, never a silent no-op`,
+      );
+    }
+    out.push({ sqlName: col.sqlName, value });
+  }
+  // The column reflects the CURRENT state of the watched field: when the
+  // write transitions `deleted_at` and no reason rides for its binding,
+  // the column is nulled in the same statement — a live row never carries
+  // a stale transition reason (the audit delta preserves the history).
+  const deletedAtCol = Object.values(meta.columns).find((c) => c.deletableType === DeletableFieldType.DELETED_AT);
+  if (deletedAtCol) {
+    const binding = Object.values(meta.columns).find((c) => c.reasonOf === deletedAtCol.sqlName);
+    if (binding && !out.some((r) => r.sqlName === binding.sqlName)) {
+      out.push({ sqlName: binding.sqlName, value: null });
+    }
+  }
+  return out;
+}
+
 function escapeLiteral(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
@@ -1260,13 +1296,19 @@ export class Repository {
     const s = await this.loadSequence(q, spec.seq);
     const pattern = s.pattern;
 
-    // ── target column: explicit, else derived from the `<table>.<field>`
-    //    bound NAME carried by the row (display data, not an identity)
+    // ── target column: explicit, else derived from the row's series
+    //    identity (`binding_key`, with the legacy bound-name fallback)
     const IDENT = /^[a-z_][a-z0-9_]*$/;
     let table = spec.table;
     let column = spec.column;
     if (table === undefined && column === undefined) {
-      const parts = s.name.split(".");
+      // `binding_key` is the authoritative series identity — successors
+      // keep it while `name` gains the `#<period>` display suffix. Legacy
+      // rows predate the column, so the historical name shape remains the
+      // fallback. Expr bindings carry `<table>.<field>@expr_<hash>`; the
+      // scan target is the field part before the suffix.
+      const series = (s.binding_key ?? s.name).split("@", 1)[0];
+      const parts = series.split(".");
       if (parts.length === 2) { table = parts[0]; column = parts[1]; }
     }
     if (table === undefined || column === undefined) {
@@ -1855,7 +1897,8 @@ export class Repository {
    */
   async distinctAuditActors(
     entity: EntityClass,
-  ): Promise<{ value: string; label: string }[]> {
+    opts?: { page?: number; page_size?: number; search?: string },
+  ): Promise<{ items: { value: string; label: string; group: number }[]; total: bigint }> {
     const meta = getEntityPersistenceMeta(entity);
     const actorCols = Object.values(meta.columns)
       .filter(
@@ -1865,7 +1908,7 @@ export class Repository {
           c.deletableType === DeletableFieldType.DELETED_BY,
       )
       .map((c) => c.sqlName);
-    if (actorCols.length === 0) return [];
+    if (actorCols.length === 0) return { items: [], total: 0n };
     const table = `${quoteIdent(meta.tableSchema)}.${quoteIdent(meta.tableName)}`;
     const union = actorCols
       .map(
@@ -1878,22 +1921,47 @@ export class Repository {
     // join resolves `system:<code>` writers through the platform registry
     // (the CASE guard keeps other `x:<code>` actors from false-matching) —
     // `migration-*` and other unresolvable writers keep the raw value.
-    const r = await this.db.query<{ value: unknown; label: unknown }>(
-      `SELECT a.actor AS value, COALESCE(up."display_name", sr."name", a.actor) AS label
-       FROM (
-         ${union}
-       ) a
-       LEFT JOIN "public"."user_profiles" up
-         ON a.actor ~ '^[0-9a-fA-F-]{36}$' AND up."uuid"::text = a.actor
-       LEFT JOIN "public"."service_registry" sr
-         ON sr."code" = CASE WHEN a.actor LIKE 'system:%' THEN split_part(a.actor, ':', 2) END
-       ORDER BY label`,
-      [],
+    // Ordering groups (user-ratified 2026-12-01): a computed CASE group —
+    // 1 = resolved display_name, 2 = unresolved non-uuid fictitious writers,
+    // 3 = unresolved uuids — then ORDER BY grp, label: real people never sit
+    // under dead-actor noise, and the ordering survives search filtering
+    // unchanged (WHERE applies before ORDER BY).
+    const page = Math.max(1, opts?.page ?? 1);
+    const pageSize = Math.max(1, Math.min(500, opts?.page_size ?? 100));
+    const search = opts?.search?.trim() || null;
+    const r = await this.db.query<{ value: unknown; label: unknown; group: unknown; total: unknown }>(
+      `WITH resolved AS (
+         SELECT a.actor AS value,
+                COALESCE(up."display_name", sr."name", a.actor) AS label,
+                CASE
+                  WHEN COALESCE(up."display_name", sr."name") IS NOT NULL THEN 1
+                  WHEN a.actor !~ '^[0-9a-fA-F-]{36}$' THEN 2
+                  ELSE 3
+                END AS grp
+         FROM (
+           ${union}
+         ) a
+         LEFT JOIN "public"."user_profiles" up
+           ON a.actor ~ '^[0-9a-fA-F-]{36}$' AND up."uuid"::text = a.actor
+         LEFT JOIN "public"."service_registry" sr
+           ON sr."code" = CASE WHEN a.actor LIKE 'system:%' THEN split_part(a.actor, ':', 2) END
+       )
+       SELECT value, label, grp AS "group", COUNT(*) OVER() AS total
+       FROM resolved
+       WHERE ($1::text IS NULL OR label ILIKE '%' || $1 || '%' OR value ILIKE '%' || $1 || '%')
+       ORDER BY grp ASC, label ASC
+       LIMIT $2 OFFSET $3`,
+      [search, pageSize, (page - 1) * pageSize],
     );
-    return (r.rows ?? []).map((row) => ({
-      value: String(row.value),
-      label: row.label === null || row.label === undefined ? String(row.value) : String(row.label),
-    }));
+    const rows = r.rows ?? [];
+    return {
+      items: rows.map((row) => ({
+        value: String(row.value),
+        label: row.label === null || row.label === undefined ? String(row.value) : String(row.label),
+        group: Number(row.group),
+      })),
+      total: rows.length ? BigInt(rows[0].total as never) : 0n,
+    };
   }
 
   /**
@@ -2822,6 +2890,67 @@ FROM agg, det
 WHERE agg.n > 0`;
   }
 
+  /**
+   * Write-once freeze diagnose for bulk writes — same in-transaction
+   * pg_raise guard shape as `bulkStaleDiagnoseSql`. The uniform bulk `set`
+   * is ONE logical write applied to every matched row: if even ONE target
+   * row already holds a value in a touched write-once column, the user's
+   * intent cannot be satisfied — the WHOLE batch is rejected before any
+   * write, never a silent partial (that would be drift between rows).
+   * A slot "holds a value" when non-null and non-empty — parity with the
+   * single-row TS check (`cur !== undefined && cur !== null && cur !== ""`):
+   * `NULLIF(col::text, '') IS NOT NULL` covers both in one expression.
+   */
+  private bulkWriteOnceDiagnoseSql(
+    meta: EntityPersistenceMeta,
+    table: string,
+    matchCols: { sqlName: string }[],
+    tmpName: string,
+    writeOnceSqlNames: string[],
+    op: string,
+  ): string {
+    const joinPred = this.bulkJoinPredicate("t", "tmp", matchCols);
+    const inputCols = matchCols
+      .map((c) => `'${c.sqlName}', tmp.${quoteIdent(c.sqlName)}`)
+      .join(", ");
+    const frozenCheck = writeOnceSqlNames
+      .map((w) => `NULLIF(t.${quoteIdent(w)}::text, '') IS NOT NULL`)
+      .join(" OR ");
+    const frozenList = writeOnceSqlNames
+      .map(
+        (w) =>
+          `(CASE WHEN NULLIF(t.${quoteIdent(w)}::text, '') IS NOT NULL THEN jsonb_build_array('${w}') ELSE '[]'::jsonb END)`,
+      )
+      .join(" || ");
+    return `WITH fr AS (
+  SELECT tmp.row_ix AS s_ix, jsonb_build_object(${inputCols}) AS s_match,
+         (${frozenList}) AS s_frozen
+  FROM ${quoteIdent(tmpName)} tmp
+  JOIN ${table} t ON ${joinPred}
+  WHERE ${frozenCheck}
+),
+agg AS (SELECT count(*) AS n FROM fr),
+det AS (
+  SELECT coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb) AS rows
+  FROM (
+    SELECT s_ix AS row_ix, s_match AS match, s_frozen AS frozen_columns
+    FROM fr ORDER BY s_ix LIMIT 10
+  ) x
+)
+SELECT public.pg_raise(
+  'ERR12',
+  ${escapeLiteral(`${op}: write-once freeze violation on ${meta.entityClassName}`)},
+  jsonb_build_object(
+    'entity', ${escapeLiteral(meta.entityClassName)},
+    'table', ${escapeLiteral(`${meta.tableSchema}.${meta.tableName}`)},
+    'frozen', agg.n,
+    'rows', det.rows
+  )::text
+)
+FROM agg, det
+WHERE agg.n > 0`;
+  }
+
   // ─── upsert (single-record) REMOVED ─────────────────────────────────────────
   // Intentionally disabled. upsert() had become a workaround that eluded the
   // optimistic-concurrency model: callers either passed a just-fetched version
@@ -3132,15 +3261,47 @@ WHERE agg.n > 0`;
     }
     const matchWhere = identityWhere(matchConds, condParamStart);
 
-    // Fetch old record for audit delta (only if audit port is provided)
+    // Write-once freeze — the until-set lifecycle enforced WHERE the
+    // pre-write row state exists (merged-record pattern: the write caller
+    // supplies the row; the same rule surfaces at the validation boundary
+    // via `checkEntityFields` `existing`). Absolute per contract: once a
+    // write-once column holds a value ANY write touching it is rejected —
+    // same-value rewrite and clearing included, no correction path.
+    // A touch = payload key present with a defined value (`undefined`
+    // never reaches the SET clause). The row load becomes UNCONDITIONAL
+    // when a write-once column is touched — it must not piggyback the
+    // audit-conditional fetch, or the freeze would depend on audit wiring.
+    const writeOnceTouched = Object.values(meta.columns).filter(
+      (c) =>
+        c.writeOnce === true &&
+        (finalUpdates as Record<string, unknown>)[c.propertyKey] !== undefined,
+    );
+
+    // Fetch old record for audit delta (only if audit port is provided) —
+    // or unconditionally when the freeze enforcement needs the row state.
     let oldRecord: Record<string, unknown> | null = null;
-    if (auditable && options.audit && actor !== undefined) {
+    if ((auditable && options.audit && actor !== undefined) || writeOnceTouched.length > 0) {
       const oldSql = `SELECT * FROM ${table} WHERE ${identityWhere(matchConds, 1)}`;
       const oldResult = await this.db.query(
         oldSql,
         matchConds.map((c) => jsValueToPgParam(c.value, c.hints)),
       );
       oldRecord = (oldResult.rows[0] as Record<string, unknown>) ?? null;
+    }
+
+    if (writeOnceTouched.length > 0 && oldRecord !== null) {
+      const frozen = writeOnceTouched.filter((c) => {
+        const cur = oldRecord[c.sqlName];
+        return cur !== undefined && cur !== null && cur !== "";
+      });
+      if (frozen.length > 0) {
+        throw new ValidationError(
+          `update: write-once column${frozen.length > 1 ? "s" : ""} ${frozen
+            .map((c) => `${meta.entityClassName}.${c.propertyKey}`)
+            .join(", ")} already ${frozen.length > 1 ? "hold" : "holds"} a value — ` +
+            `the write-once lifecycle is absolute (no correction path)`,
+        );
+      }
     }
 
     // Build WHERE clause with optional version guard for optimistic concurrency
@@ -3380,6 +3541,14 @@ SELECT * FROM upd`;
       setClauses.push(`${quoteIdent(versionCol.sqlName)} = ${quoteIdent(versionCol.sqlName)} + 1`);
     }
 
+    // @ReasonOf — transition reasons ride the SAME write: each resolved
+    // `{field}_reason` column joins the SET clause, one statement, the
+    // RETURNING delta captures it for the audit trail for free.
+    for (const r of resolveReasonSets(meta, options.reasons)) {
+      setClauses.push(`${quoteIdent(r.sqlName)} = $${values.length + 1}`);
+      values.push(r.value);
+    }
+
     const condParamStart = values.length + 1;
     for (const c of matchConds) {
       values.push(jsValueToPgParam(c.value, c.hints));
@@ -3534,6 +3703,14 @@ SELECT * FROM w`;
     }
     if (versionCol && auditable) {
       setClauses.push(`${quoteIdent(versionCol.sqlName)} = ${quoteIdent(versionCol.sqlName)} + 1`);
+    }
+
+    // @ReasonOf — transition reasons ride the SAME write: each resolved
+    // `{field}_reason` column joins the SET clause, one statement, the
+    // RETURNING delta captures it for the audit trail for free.
+    for (const r of resolveReasonSets(meta, options.reasons)) {
+      setClauses.push(`${quoteIdent(r.sqlName)} = $${values.length + 1}`);
+      values.push(r.value);
     }
 
     const condParamStart = values.length + 1;
@@ -4464,6 +4641,14 @@ WHERE agg.n > 0`;
         setClauses.push(`${quoteIdent(versionCol.sqlName)} = ${table}.${quoteIdent(versionCol.sqlName)} + 1`);
       }
 
+      // @ReasonOf — one scalar reason for the whole batch (ratified Q3):
+      // the resolved `{field}_reason` column joins the SET clause as a
+      // fixed param — the temp table carries keys only and stays untouched.
+      for (const r of resolveReasonSets(meta, (options as WriteOptions).reasons)) {
+        setValues.push(r.value);
+        setClauses.push(`${quoteIdent(r.sqlName)} = $${setValues.length}`);
+      }
+
       // Audit snapshot of rows about to be deleted (same transaction)
       let tmpOldName: string | null = null;
       const auditEnabled = !!(auditable && actor !== undefined && (options as AuditableWriteOptions).audit);
@@ -4806,6 +4991,13 @@ WHERE agg.n > 0`;
         setClauses.push(`${quoteIdent(versionCol.sqlName)} = ${table}.${quoteIdent(versionCol.sqlName)} + 1`);
       }
 
+      // @ReasonOf — symmetric with deleteMany: one scalar reason for the
+      // whole batch rides the SET clause as a fixed param.
+      for (const r of resolveReasonSets(meta, (options as WriteOptions).reasons)) {
+        setValues.push(r.value);
+        setClauses.push(`${quoteIdent(r.sqlName)} = $${setValues.length}`);
+      }
+
       let tmpOldName: string | null = null;
       const auditEnabled = !!(auditable && actor !== undefined && (options as AuditableWriteOptions).audit);
       if (auditEnabled) {
@@ -5111,6 +5303,22 @@ WHERE agg.n > 0`;
       if (versionGuard.guard) {
         await client.query(
           this.bulkStaleDiagnoseSql(meta, table, matchCols, tmpName, versionGuard.versionColSqlName, "updateMany"),
+        );
+        this.assertBulkAlive(deadline, "updateMany");
+      }
+
+      // Write-once freeze — the uniform bulk set is ONE logical write on
+      // every row: even ONE already-set slot makes the user's intent
+      // impossible, so the whole batch is rejected before any write
+      // (all-or-nothing, never a silent partial = drift between rows).
+      // Zero cost when no write-once column rides the set. Columns derive
+      // from the persistence meta — never hand-authored per entity.
+      const writeOnceSqlNames = Object.values(meta.columns)
+        .filter((c) => c.writeOnce === true && updateKeys.includes(c.propertyKey))
+        .map((c) => c.sqlName);
+      if (writeOnceSqlNames.length > 0) {
+        await client.query(
+          this.bulkWriteOnceDiagnoseSql(meta, table, matchCols, tmpName, writeOnceSqlNames, "updateMany"),
         );
         this.assertBulkAlive(deadline, "updateMany");
       }

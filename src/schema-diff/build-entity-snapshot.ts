@@ -87,6 +87,10 @@ export function collectEntityTypeWarnings(
   const out: EntityTypeWarning[] = [];
   for (const ctor of registry) {
     const meta = getEntityPersistenceMeta(ctor);
+    // Factory-synthesized companions carry a fixed controlled shape — the
+    // strict path cannot resolve them (no source file) and authoring
+    // warnings are meaningless for generated declarations.
+    if (meta.reasonCompanion === true) continue;
     for (const [sqlName, c] of Object.entries(meta.columns)) {
       const hints: EntityColumnTypeHints = {
         sqlName,
@@ -125,7 +129,9 @@ export function buildEntitySnapshot(
     const columns: Record<string, SchemaColumnMeta> = {};
     let ord = 1;
     for (const [sqlName, c] of Object.entries(meta.columns)) {
-      const hint = opts?.annotations
+      const hint = meta.reasonCompanion === true
+        ? (c.pgType ?? c.inferredPgType)
+        : opts?.annotations
         ? resolvePgTypeForSchema({
             sqlName,
             propertyKey: c.propertyKey,

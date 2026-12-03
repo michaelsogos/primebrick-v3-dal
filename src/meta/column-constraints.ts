@@ -121,6 +121,22 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
   // reaches the FE (table, picker, filters, forms).
   const hiddenKeys = new Set(meta.columns.filter((c) => c.hidden === true).map((c) => c.key));
 
+  // `@IanaOf` class bindings — instant sqlName → zone sqlName. The served
+  // `datetime_iana_toggle` derives on the instant column from this map;
+  // hand-authoring the toggle anywhere is drift (the class owns the binding).
+  const ianaZoneByInstant = new Map<string, string>();
+  for (const [sqlName, phys] of Object.entries(persistence.columns)) {
+    if (phys.ianaOf !== undefined) ianaZoneByInstant.set(phys.ianaOf, sqlName);
+  }
+
+  // `@ReasonOf` class bindings — parent sqlName → reason sqlName. The served
+  // `reason_capture` reverse facet derives on the PARENT column (D2: mirrors
+  // `datetime_iana_toggle` exactly); the class owns the binding.
+  const reasonByParent = new Map<string, string>();
+  for (const [sqlName, phys] of Object.entries(persistence.columns)) {
+    if (phys.reasonOf !== undefined) reasonByParent.set(phys.reasonOf, sqlName);
+  }
+
   const injectDerived = (col: MetaColumn): MetaColumn => {
     const phys = persistence.columns[col.key];
     if (!phys) return col;
@@ -133,6 +149,10 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       // prefill). An AUTHORED `default` is the legal override channel —
       // the derived value never stomps it.
       ...(col.default === undefined && derivedDefault !== undefined ? { default: derivedDefault } : {}),
+      // Physical defaultSql → the DB completes an omitted write —
+      // completion-capable by construction, exempt from create-required
+      // (checkEntityFields). DEFAULT NULL is the absence of a default.
+      ...(phys.defaultSql !== undefined && !/^s*nulls*$/i.test(phys.defaultSql) ? { db_default: true } : {}),
       ...(phys.length !== undefined ? { max_length: phys.length } : {}),
       pg_type: phys.inferredPgType,
       // Identity-generated @Key → server-managed on write: exempt from
@@ -166,7 +186,47 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       // authored surface half (modes/default_mode/allow_create) merges
       // under the derived bound identity.
       ...(phys.seqBound !== undefined
-        ? { format: "sequence" as const, seq: { ...(col.seq ?? {}), uuid: phys.seqBound.uuid, name: phys.seqBound.name } }
+        ? {
+            format: "sequence" as const,
+            system_generated: true,
+            seq: { ...(col.seq ?? {}), uuid: phys.seqBound.uuid, name: phys.seqBound.name },
+          }
+        : {}),
+      // `@IanaOf` partner — the pair binding is a class fact like the seq
+      // binding: the instant column's served meta carries the toggle naming
+      // its zone column; never authored by hand.
+      ...(ianaZoneByInstant.has(col.key)
+        ? { datetime_iana_toggle: { record_iana_field: ianaZoneByInstant.get(col.key)! } }
+        : {}),
+      // `@ReasonOf` reverse facet — the parent column (the watched field)
+      // serves the capture binding naming its reason column: writes moving
+      // this field are reason-captured through the merged confirm dialog.
+      ...(reasonByParent.has(col.key)
+        ? { reason_capture: {
+          record_reason_field: reasonByParent.get(col.key)!,
+          // Authored capture-question override (meta-layer, keyed by the
+          // parent field) — carried verbatim when the dev authors one;
+          // the FE falls back to the platform default otherwise.
+          ...((meta as { reason_questions?: Record<string, string> }).reason_questions?.[col.key]
+            ? { capture_label_key: (meta as { reason_questions?: Record<string, string> }).reason_questions![col.key] }
+            : {}),
+        }}
+        : {}),
+      // `@WriteOnce` — the lifecycle is a class fact like `managed`/
+      // `system_generated`: served `write_once` derives, never authored.
+      ...(phys.writeOnce === true ? { write_once: true as const } : {}),
+      // `@ReasonOf` — the binding owns the column's whole served shape:
+      // badge rendering of the stored label_key (translated via i18n),
+      // write-once lifecycle, hidden-by-default but toggleable, and
+      // `managed` so the column never reaches a form — the reason is
+      // captured ONLY through the merged confirm-dialog interception.
+      ...(phys.reasonOf !== undefined
+        ? {
+            type: "badge" as const,
+            write_once: true as const,
+            managed: true as const,
+            ...(col.default_visible === undefined ? { default_visible: false as const } : {}),
+          }
         : {}),
     };
   };
@@ -223,6 +283,18 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
         throw new Error(
           `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors managed — ` +
             `the flag is derived from the entity class (@Key generation strategy); never declared by hand`,
+        );
+      }
+      if (col.system_generated !== undefined) {
+        throw new Error(
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors system_generated — ` +
+            `the flag is derived from the entity class (@SequenceField binding); never declared by hand`,
+        );
+      }
+      if (col.uniques !== undefined) {
+        throw new Error(
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors uniques — ` +
+            `unique-group membership is derived from the entity class (@Unique / @UniqueIndex); never declared by hand`,
         );
       }
       // `@Ref` on the class owns the ref contract — authored `ref` is
@@ -589,6 +661,48 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
             `without @SequenceField on the entity class — the class owns the binding`,
         );
       }
+      // ── @IanaOf — same ownership shape as @SequenceField: the pair
+      //    binding lives on the entity class and `datetime_iana_toggle` is
+      //    always derived on the instant partner. Authored on the bound
+      //    instant it is a restatement; authored anywhere else it is a
+      //    binding-less contract — both are construction errors.          */
+      if (ianaZoneByInstant.has(col.key)) {
+        if (col.datetime_iana_toggle !== undefined) {
+          throw new Error(
+            `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors datetime_iana_toggle on a @IanaOf-bound column — ` +
+              `the binding derives it ("${ianaZoneByInstant.get(col.key)}"); drop the authored value`,
+          );
+        }
+      } else if (col.datetime_iana_toggle !== undefined) {
+        throw new Error(
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors datetime_iana_toggle ` +
+            `without @IanaOf on the entity class — the class owns the binding`,
+        );
+      }
+      // ── @ReasonOf — the badge type is a class fact like the ref type:
+      //    an authored entry must EQUAL it; a mismatch is a physical lie.  */
+      if (phys.reasonOf !== undefined && col.type !== "badge") {
+        throw new Error(
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors type:"${col.type}" but ` +
+            `@ReasonOf derives type:"badge" — the column renders the stored label_key; drop or fix the authored type`,
+        );
+      }
+      // ── @WriteOnce — the lifecycle is a class fact: authored `write_once`
+      //    is always drift. Composition: `immutable` is strictly stronger
+      //    (frozen after create even when empty), so declaring both is
+      //    contradictory intent — rejected.                               */
+      if (col.write_once !== undefined) {
+        throw new Error(
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors write_once — ` +
+            `the lifecycle derives from the entity class (@WriteOnce); never declared by hand`,
+        );
+      }
+      if (phys.writeOnce === true && col.immutable !== undefined) {
+        throw new Error(
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors immutable on a @WriteOnce column — ` +
+            `immutable is strictly stronger (frozen after create even when empty); the lifecycles contradict — pick one`,
+        );
+      }
       if (isAuditActorColumn(phys) && col.options_source !== undefined && col.options_source !== "audit.actors") {
         throw new Error(
           `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" is an audit actor column — ` +
@@ -816,8 +930,126 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       kind: "calculated",
     });
   }
+  projectUniqueGroups(columns, meta, persistence);
   enforceIdentityColumnContract(columns, meta, persistence, relation);
   return { ...meta, columns };
+}
+
+/**
+ * Flat equality-literal AND parser — the mechanically reproducible
+ * partial-index predicate vocabulary. Returns the predicate column keys
+ * when `where` is a pure conjunction of `<col> = <literal>` terms
+ * (boolean/numeric/single-quoted-string literals), `null` for anything
+ * richer (ranges, functions, IS NULL, OR, …) — those stay authored
+ * `remote_check` territory because applicability against prospective
+ * values cannot be evaluated mechanically. Conservative by design: any
+ * parse ambiguity (e.g. `AND` inside a string literal) degrades to
+ * `null`, never to a wrong answer.
+ */
+function parseEqualityLiteralWhere(where: string, physicalKeys: Set<string>): string[] | null {
+  const terms = where.split(/\s+and\s+/i);
+  if (terms.length === 0) return null;
+  const cols: string[] = [];
+  for (const t of terms) {
+    const m = /^\s*\(?\s*([a-z_][a-z0-9_]*)\s*=\s*(true|false|-?\d+(?:\.\d+)?|'(?:[^']|'')*')\s*\)?\s*$/i.exec(t);
+    if (!m) return null;
+    const colKey = m[1]!.toLowerCase();
+    if (!physicalKeys.has(colKey)) return null;
+    cols.push(colKey);
+  }
+  return cols;
+}
+
+/**
+ * `uniques` served projection — see the `MetaColumn.uniques` contract in
+ * `@primebrick/core`. Groups derive from the entity class: bare `@Unique()`
+ * → `solo:<column>`, named memberships → the `@UniqueIndex` name. A group
+ * is projected only when mechanically checkable end-to-end (all members
+ * AND predicate columns served, predicate reproducible); otherwise it is
+ * dropped from every carrier — a partial filter set would answer false
+ * availability. Equality-literal predicate columns carry the key too:
+ * they join the resolver exactly like composite members.
+ */
+function projectUniqueGroups(
+  columns: MetaColumn[],
+  meta: { uid?: string },
+  persistence: EntityPersistenceMeta,
+): void {
+  const servedKeys = new Set(columns.map((c) => c.key));
+  const physicalKeys = new Set(Object.keys(persistence.columns));
+  const specByName = new Map((persistence.uniqueIndexes ?? []).map((s) => [s.name, s]));
+
+  // group name → member column keys (physical)
+  const groups = new Map<string, Set<string>>();
+  for (const [key, phys] of Object.entries(persistence.columns)) {
+    const named = phys.uniques ?? [];
+    if (phys.isUnique === true && named.length === 0) {
+      // bare @Unique() — the uid's own uniqueness never enters the
+      // autowire surface (identity is never availability-checked).
+      if (key !== meta.uid) {
+        groups.set(`solo:${key}`, new Set([key]));
+      }
+    }
+    for (const u of named) {
+      if (!groups.has(u.name)) groups.set(u.name, new Set());
+      groups.get(u.name)!.add(key);
+    }
+  }
+  if (groups.size === 0) return;
+
+  // column key → accumulated group keys
+  const carriers = new Map<string, Set<string>>();
+  const droppedHidden: string[] = [];
+  const deletable = Object.values(persistence.columns).some(
+    (c) => c.deletableType === DeletableFieldType.DELETED_AT,
+  );
+  for (const [name, members] of groups) {
+    const spec = specByName.get(name);
+    // Probe-semantics match: the derived route probes with the DAL's
+    // native alive-by-default semantics. `aliveOnly` DEFAULTING on (or
+    // explicitly true) is coherent — the prospective row is alive by
+    // definition. An explicit `aliveOnly:false` on a Deletable entity
+    // makes the index cover tombstones, which the probe can never
+    // reproduce — that group stays authored remote_check territory.
+    if (deletable && spec?.aliveOnly === false) continue;
+    let predicateCols: string[] = [];
+    if (spec?.where !== undefined) {
+      const parsed = parseEqualityLiteralWhere(spec.where, physicalKeys);
+      if (parsed === null) continue; // complex predicate — authored territory
+      predicateCols = parsed;
+    }
+    const participants = new Set([...members, ...predicateCols]);
+    const missing = [...participants].filter((k) => !servedKeys.has(k));
+    if (missing.length > 0) {
+      droppedHidden.push(`${name} (unserved: ${missing.join(", ")})`);
+      continue;
+    }
+    for (const key of participants) {
+      if (!carriers.has(key)) carriers.set(key, new Set());
+      carriers.get(key)!.add(name);
+    }
+  }
+  if (droppedHidden.length > 0) {
+    logger.warn(
+      `withColumnConstraints[${persistence.entityClassName}]: unique group(s) dropped from the served contract — ` +
+        `${droppedHidden.join("; ")}. We suggest to not hide unique columns: the async input validation can't operate ` +
+        `when a member never reaches the form (the BE constraint still enforces — this is the UX surface only)`,
+    );
+  }
+
+  for (let i = 0; i < columns.length; i++) {
+    const col = columns[i]!;
+    const keys = carriers.get(col.key);
+    if (keys === undefined || keys.size === 0) continue;
+    if (col.remote_check !== undefined) {
+      throw new Error(
+        `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors remote_check but the entity class ` +
+          `already derives unique group(s) ${[...keys].join(", ")} for it — a mechanically checkable group needs no authored ` +
+          `override; drop remote_check (or hide a member if the authored probe is genuinely richer)`,
+      );
+    }
+    columns[i] = { ...col, uniques: [...keys].sort() };
+  }
 }
 
 /**

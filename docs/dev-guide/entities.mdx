@@ -10,6 +10,30 @@ Entities are plain TypeScript classes decorated with `@Entity`, `@Column`,
 table; each decorated property maps to a column. snake_case is used everywhere
 — DB column, TS property, JSON response.
 
+## Doctrine — declarative enrichment, never auto-generated columns
+
+Enrichment decorators (`@IanaOf`, `@ReasonOf`, `@Ref`, `@SequenceField`,
+`@WriteOnce`, …) attach **behaviour** to a column — pairing, enforcement,
+rendering treatment, freeze semantics. They NEVER create columns.
+
+**Every column is ALWAYS declared** — either by a base class (a capability
+mixin like `Deletable`/`Auditable`/`Clonable`) or explicitly in the entity
+class itself. Nothing materializes a column that was never written down:
+awareness over hidden behaviour — behaviours are declarative, never
+convention or configuration. Construction only.
+
+What derivation IS legitimate (and is the decorators' whole job): everything
+at the **meta and enforcement layer** — pair wiring, badge treatment,
+visibility defaults, write-path invariants. Those are derived from the
+binding and may never be hand-authored redundantly (hand-authoring a derived
+meta key is a boot-time error). What is NEVER legitimate: a column that
+exists only because a decorator implied it.
+
+Mixin-inherited columns stay enrichable without touching the mixin: the
+consumer entity re-declares the inherited property with the additional
+decorators — the metadata machinery merges parent-first, subclass wins
+(never edit library mixins from consumer code).
+
 ## The minimum viable entity
 
 ```typescript

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import "reflect-metadata";
 
-import { Entity, Key, Unique, Column, Calculated, Ref, SequenceField, sequenceBoundUuid, withColumnConstraints, getEntityPersistenceMeta, EntityBase, Auditable, Deletable, Clonable, SynchronizableField, SynchronizableFieldType, type UUID, type Decimal } from "../src/index.js";
+import { Entity, Key, Unique, Column, Calculated, Ref, SequenceField, sequenceBoundUuid, IanaOf, ReasonOf, WriteOnce, withColumnConstraints, getEntityPersistenceMeta, EntityBase, Auditable, Deletable, Clonable, SynchronizableField, SynchronizableFieldType, type UUID, type Decimal } from "../src/index.js";
 import type { EntityMeta } from "@primebrick/core";
 import { setCoreLogTransport, type CoreLogEntry } from "@primebrick/core";
 
@@ -1336,5 +1336,428 @@ describe("@SequenceField", () => {
     expect(() => SequenceField({ pattern: "A-{{bad}}", step: 1n, start: 1n })(T.prototype, "x")).toThrow(/pattern is invalid/);
     expect(() => SequenceField({ pattern: "A-{seq:4}", step: 1n, start: "x" as never })(T.prototype, "x")).toThrow(/start must be a bigint/);
     expect(() => SequenceField({ pattern: "A-{seq:4}", step: 1n, start: 1n, tz: "Not/AZone" })(T.prototype, "x")).toThrow(/IANA zone/);
+  });
+});
+
+// ── @IanaOf — IANA-partner bindings (datetime_iana_toggle contract) ─────
+
+@Entity("cc_iana_events")
+class CcIanaEventEntity {
+  @Key() id!: bigint;
+  @Unique() uuid!: UUID;
+  @Column({ nullable: true, jsType: "instant" })
+  onboarding_at?: Date;
+  @IanaOf("onboarding_at")
+  @Column({ length: 100, nullable: true })
+  onboarding_time_zone?: string;
+  @Column({ length: 100, nullable: true }) name?: string;
+}
+
+const ianaEventMeta = (): EntityMeta => ({
+  entity: "cc_iana_event",
+  translation_key: "cc_iana_event",
+  uid: "uuid",
+  display_field: "name",
+  columns: [
+    { key: "name", label_key: "x.name", type: "text", order: 10 },
+    { key: "onboarding_at", label_key: "x.ob", type: "datetime", order: 20 },
+  ],
+});
+
+describe("@IanaOf", () => {
+  it("emits ianaOf on persistence meta naming the instant partner column", () => {
+    const p = getEntityPersistenceMeta(CcIanaEventEntity);
+    expect(p.columns.onboarding_time_zone.ianaOf).toBe("onboarding_at");
+    expect(p.columns.onboarding_at.ianaOf).toBeUndefined();
+    expect(p.columns.name.ianaOf).toBeUndefined();
+  });
+
+  it("serves datetime_iana_toggle on the instant column, derived from the class binding", () => {
+    const out = withColumnConstraints(ianaEventMeta(), CcIanaEventEntity);
+    const at = out.columns.find((c) => c.key === "onboarding_at")!;
+    expect(at.datetime_iana_toggle).toEqual({ record_iana_field: "onboarding_time_zone" });
+    // the dependent IANA column never carries the toggle itself
+    const tz = out.columns.find((c) => c.key === "onboarding_time_zone")!;
+    expect(tz.datetime_iana_toggle).toBeUndefined();
+  });
+
+  it("serves the toggle on auto-derived (un-authored) instant columns too", () => {
+    const meta = ianaEventMeta();
+    meta.columns = meta.columns.filter((c) => c.key !== "onboarding_at");
+    const out = withColumnConstraints(meta, CcIanaEventEntity);
+    const at = out.columns.find((c) => c.key === "onboarding_at")!;
+    expect(at.type).toBe("datetime");
+    expect(at.datetime_iana_toggle).toEqual({ record_iana_field: "onboarding_time_zone" });
+  });
+
+  it("rejects authored datetime_iana_toggle on the bound instant column", () => {
+    const meta = ianaEventMeta();
+    meta.columns[1] = { ...meta.columns[1], datetime_iana_toggle: { record_iana_field: "onboarding_time_zone" } };
+    expect(() => withColumnConstraints(meta, CcIanaEventEntity)).toThrow(/authors datetime_iana_toggle on a @IanaOf-bound column/);
+  });
+
+  it("rejects authored datetime_iana_toggle without a class binding", () => {
+    const meta = ianaEventMeta();
+    meta.columns[0] = { ...meta.columns[0], datetime_iana_toggle: { record_iana_field: "onboarding_time_zone" } };
+    expect(() => withColumnConstraints(meta, CcIanaEventEntity)).toThrow(/without @IanaOf/);
+  });
+
+  it("rejects @IanaOf naming a nonexistent partner at meta construction", () => {
+    @Entity("cc_iana_missing")
+    class MissingPartner {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @IanaOf("nope_at")
+      @Column({ length: 100, nullable: true })
+      tz?: string;
+    }
+    expect(() => getEntityPersistenceMeta(MissingPartner)).toThrow(/names no column/);
+  });
+
+  it("rejects @IanaOf naming a non-timestamptz partner at meta construction", () => {
+    @Entity("cc_iana_nots")
+    class WrongPartnerType {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ length: 100, nullable: true }) label?: string;
+      @IanaOf("label")
+      @Column({ length: 100, nullable: true })
+      tz?: string;
+    }
+    expect(() => getEntityPersistenceMeta(WrongPartnerType)).toThrow(/timestamptz/);
+  });
+
+  it("rejects @IanaOf on a non-text/varchar column at meta construction", () => {
+    @Entity("cc_iana_intcol")
+    class IntIanaColumn {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @IanaOf("at")
+      @Column({ pgType: "int8", nullable: true })
+      tz?: bigint;
+    }
+    expect(() => getEntityPersistenceMeta(IntIanaColumn)).toThrow(/requires text\/varchar storage/);
+  });
+
+  it("rejects two IANA columns binding the same instant", () => {
+    @Entity("cc_iana_dup")
+    class DupBinding {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @IanaOf("at")
+      @Column({ length: 100, nullable: true })
+      tz_a?: string;
+      @IanaOf("at")
+      @Column({ length: 100, nullable: true })
+      tz_b?: string;
+    }
+    expect(() => getEntityPersistenceMeta(DupBinding)).toThrow(/already bound/);
+  });
+
+  it("rejects @IanaOf on key columns", () => {
+    @Entity("cc_iana_keycol")
+    class KeyIana {
+      @Key()
+      @IanaOf("at")
+      @Column({ length: 20, nullable: false })
+      id!: string;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+    }
+    expect(() => getEntityPersistenceMeta(KeyIana)).toThrow(/@IanaOf on a key column/);
+  });
+
+  it("rejects @IanaOf combined with @SequenceField on the same column", () => {
+    @Entity("cc_iana_seqmix")
+    class SeqMix {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @IanaOf("at")
+      @SequenceField({ pattern: "Z-{seq:4}", step: 1n, start: 1n })
+      @Column({ length: 100, nullable: true })
+      tz?: string;
+    }
+    expect(() => getEntityPersistenceMeta(SeqMix)).toThrow(/@SequenceField/);
+  });
+
+  it("rejects invalid decls at decoration time", () => {
+    class T {}
+    expect(() => IanaOf("")(T.prototype, "x")).toThrow(/requires the instant partner property name/);
+    expect(() => IanaOf("   ")(T.prototype, "x")).toThrow(/requires the instant partner property name/);
+    expect(() => IanaOf("x")(T.prototype, "x")).toThrow(/itself/);
+  });
+});
+
+// ── @WriteOnce — write-once lifecycle (settable while empty, frozen once set) ──
+
+@Entity("cc_writeonce_docs")
+class CcWriteOnceDocEntity {
+  @Key() id!: bigint;
+  @Unique() uuid!: UUID;
+  @WriteOnce()
+  @Column({ nullable: true, jsType: "instant" })
+  onboarding_at?: Date;
+  @WriteOnce()
+  @Column({ length: 100, nullable: true })
+  onboarding_time_zone?: string;
+  @Column({ length: 100, nullable: true }) name?: string;
+}
+
+const writeOnceMeta = (): EntityMeta => ({
+  entity: "cc_writeonce_doc",
+  translation_key: "cc_writeonce_doc",
+  uid: "uuid",
+  display_field: "name",
+  columns: [
+    { key: "name", label_key: "x.name", type: "text", order: 10 },
+    { key: "onboarding_at", label_key: "x.ob", type: "datetime", order: 20 },
+  ],
+});
+
+describe("@WriteOnce", () => {
+  it("emits writeOnce on persistence meta", () => {
+    const p = getEntityPersistenceMeta(CcWriteOnceDocEntity);
+    expect(p.columns.onboarding_at.writeOnce).toBe(true);
+    expect(p.columns.onboarding_time_zone.writeOnce).toBe(true);
+    expect(p.columns.name.writeOnce).toBeUndefined();
+  });
+
+  it("serves write_once derived on bound columns, authored and auto-derived alike", () => {
+    const out = withColumnConstraints(writeOnceMeta(), CcWriteOnceDocEntity);
+    const at = out.columns.find((c) => c.key === "onboarding_at")!;
+    expect(at.write_once).toBe(true);
+    // auto-derived (un-authored) write-once column gets the contract too
+    const tz = out.columns.find((c) => c.key === "onboarding_time_zone")!;
+    expect(tz.write_once).toBe(true);
+    // untouched business columns carry no lifecycle flag
+    const name = out.columns.find((c) => c.key === "name")!;
+    expect(name.write_once).toBeUndefined();
+  });
+
+  it("rejects authored write_once — the class owns the lifecycle", () => {
+    const meta = writeOnceMeta();
+    meta.columns[0] = { ...meta.columns[0], write_once: true };
+    expect(() => withColumnConstraints(meta, CcWriteOnceDocEntity)).toThrow(/authors write_once/);
+  });
+
+  it("rejects authored immutable on a write-once column — contradictory lifecycles", () => {
+    const meta = writeOnceMeta();
+    meta.columns[1] = { ...meta.columns[1], immutable: true };
+    expect(() => withColumnConstraints(meta, CcWriteOnceDocEntity)).toThrow(/lifecycles contradict/);
+  });
+
+  it("rejects @WriteOnce on key columns at meta construction", () => {
+    @Entity("cc_wo_keys")
+    class KeyWriteOnce {
+      @Key()
+      @WriteOnce()
+      @Column({ length: 20, nullable: false })
+      id!: string;
+      @Unique() uuid!: UUID;
+    }
+    expect(() => getEntityPersistenceMeta(KeyWriteOnce)).toThrow(/@WriteOnce on a key column/);
+  });
+
+  it("rejects @WriteOnce on sequence-bound columns at meta construction", () => {
+    @Entity("cc_wo_seqs")
+    class SeqWriteOnce {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @WriteOnce()
+      @SequenceField({ pattern: "S-{seq:4}", step: 1n, start: 1n })
+      @Column({ length: 30, nullable: false })
+      code!: string;
+    }
+    expect(() => getEntityPersistenceMeta(SeqWriteOnce)).toThrow(/@WriteOnce on a sequence-bound column/);
+  });
+});
+// ── @ReasonOf — reason-column bindings (the @ReasonOf write-path contract) ──
+
+@Entity("cc_reason_customers")
+class CcReasonCustomerEntity {
+  @Key() id!: bigint;
+  @Unique() uuid!: UUID;
+  @Column({ length: 200, nullable: true }) name?: string;
+  @Column({ nullable: true, jsType: "instant" }) deleted_at?: Date;
+  @ReasonOf("deleted_at")
+  @Column({ length: 200, nullable: true })
+  deleted_at_reason?: string;
+}
+
+describe("@ReasonOf", () => {
+  it("emits reasonOf on persistence meta naming the parent field column", () => {
+    const p = getEntityPersistenceMeta(CcReasonCustomerEntity);
+    expect(p.columns.deleted_at_reason.reasonOf).toBe("deleted_at");
+    expect(p.columns.deleted_at.reasonOf).toBeUndefined();
+    expect(p.columns.name.reasonOf).toBeUndefined();
+  });
+
+  it("rejects @ReasonOf naming a nonexistent parent at meta construction", () => {
+    @Entity("cc_reason_missing")
+    class MissingParent {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @ReasonOf("nope_at")
+      @Column({ length: 200, nullable: true })
+      reason?: string;
+    }
+    expect(() => getEntityPersistenceMeta(MissingParent)).toThrow(/names no column/);
+  });
+
+  it("rejects @ReasonOf binding the column to itself at declaration time", () => {
+    expect(() => {
+      @Entity("cc_reason_self")
+      class SelfBind {
+        @Key() id!: bigint;
+        @Unique() uuid!: UUID;
+        @ReasonOf("reason")
+        @Column({ length: 200, nullable: true })
+        reason?: string;
+      }
+      void SelfBind;
+    }).toThrow(/cannot bind the column to itself/);
+  });
+
+  it("rejects @ReasonOf on a non-text/varchar column at meta construction", () => {
+    @Entity("cc_reason_intcol")
+    class IntReasonColumn {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @ReasonOf("at")
+      @Column({ pgType: "int8", nullable: true })
+      reason?: bigint;
+    }
+    expect(() => getEntityPersistenceMeta(IntReasonColumn)).toThrow(/requires text\/varchar storage/);
+  });
+
+  it("rejects @ReasonOf on a NOT NULL column — the reason is empty until the first change", () => {
+    @Entity("cc_reason_notnull")
+    class NotNullReason {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @ReasonOf("at")
+      @Column({ length: 200, nullable: false })
+      reason?: string;
+    }
+    expect(() => getEntityPersistenceMeta(NotNullReason)).toThrow(/requires a nullable column/);
+  });
+
+  it("rejects two reason columns binding the same parent field", () => {
+    @Entity("cc_reason_dup")
+    class DupReasonBinding {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @ReasonOf("at")
+      @Column({ length: 200, nullable: true })
+      reason_a?: string;
+      @ReasonOf("at")
+      @Column({ length: 200, nullable: true })
+      reason_b?: string;
+    }
+    expect(() => getEntityPersistenceMeta(DupReasonBinding)).toThrow(/already bound/);
+  });
+
+  it("rejects @ReasonOf on key columns", () => {
+    @Entity("cc_reason_keycol")
+    class KeyReason {
+      @Key()
+      @ReasonOf("at")
+      @Column({ length: 20, nullable: true })
+      id?: string;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+    }
+    expect(() => getEntityPersistenceMeta(KeyReason)).toThrow(/@ReasonOf on a key column/);
+  });
+
+  it("rejects @ReasonOf combined with @SequenceField", () => {
+    @Entity("cc_reason_seq")
+    class SeqReason {
+      @Key() id!: bigint;
+      @Unique() uuid!: UUID;
+      @Column({ nullable: true, jsType: "instant" }) at?: Date;
+      @ReasonOf("at")
+      @SequenceField({ pattern: "R-{seq:4}", step: 1n, start: 1n })
+      @Column({ length: 200, nullable: true })
+      reason?: string;
+    }
+    expect(() => getEntityPersistenceMeta(SeqReason)).toThrow(/cannot combine with @SequenceField/);
+  });
+});
+
+// ── @ReasonOf served-meta derivation (badge/write_once/managed/default_visible) ──
+
+const reasonCustomerMeta = (): EntityMeta => ({
+  entity: "cc_reason_customer",
+  translation_key: "cc_reason_customer",
+  uid: "uuid",
+  display_field: "name",
+  columns: [
+    { key: "name", label_key: "x.name", type: "text", order: 10 },
+    { key: "deleted_at", label_key: "x.da", type: "datetime", order: 20 },
+  ],
+});
+
+describe("@ReasonOf served-meta derivation", () => {
+  it("derives badge+write_once+managed+default_visible:false on the auto-derived reason column", () => {
+    const out = withColumnConstraints(reasonCustomerMeta(), CcReasonCustomerEntity);
+    const col = out.columns.find((c) => c.key === "deleted_at_reason")!;
+    expect(col.type).toBe("badge");
+    expect(col.write_once).toBe(true);
+    expect(col.managed).toBe(true);
+    expect(col.default_visible).toBe(false);
+  });
+
+  it("the parent field column is untouched by the derivation", () => {
+    const out = withColumnConstraints(reasonCustomerMeta(), CcReasonCustomerEntity);
+    const parent = out.columns.find((c) => c.key === "deleted_at")!;
+    expect(parent.write_once).toBeUndefined();
+    expect(parent.type).toBe("datetime");
+  });
+
+  it("serves reason_capture on the parent column — the reverse facet naming its reason column (D2, mirrors datetime_iana_toggle)", () => {
+    const out = withColumnConstraints(reasonCustomerMeta(), CcReasonCustomerEntity);
+    const parent = out.columns.find((c) => c.key === "deleted_at")!;
+    expect(parent.reason_capture).toEqual({ record_reason_field: "deleted_at_reason" });
+    // the reason column never carries the facet itself — the binding is
+    // served on the watched field, mirroring the iana toggle contract.
+    const reason = out.columns.find((c) => c.key === "deleted_at_reason")!;
+    expect(reason.reason_capture).toBeUndefined();
+    // unrelated columns never carry it either
+    expect(out.columns.find((c) => c.key === "name")!.reason_capture).toBeUndefined();
+  });
+
+  it("an authored entry must carry type:badge — a mismatch is a physical lie", () => {
+    const meta = reasonCustomerMeta();
+    meta.columns.push({ key: "deleted_at_reason", label_key: "x.dar", type: "text", order: 30 } as never);
+    expect(() => withColumnConstraints(meta, CcReasonCustomerEntity)).toThrow(/@ReasonOf derives type:"badge"/);
+  });
+
+  it("an authored entry with type:badge is legal — visibility/labels stay authorable", () => {
+    const meta = reasonCustomerMeta();
+    meta.columns.push({ key: "deleted_at_reason", label_key: "x.dar", type: "badge", order: 30 } as never);
+    const out = withColumnConstraints(meta, CcReasonCustomerEntity);
+    const col = out.columns.find((c) => c.key === "deleted_at_reason")!;
+    expect(col.label_key).toBe("x.dar");
+    expect(col.write_once).toBe(true);
+  });
+
+  it("authored write_once on a reason column is drift — the lifecycle is class-owned", () => {
+    const meta = reasonCustomerMeta();
+    meta.columns.push({ key: "deleted_at_reason", label_key: "x.dar", type: "badge", order: 30, write_once: true } as never);
+    expect(() => withColumnConstraints(meta, CcReasonCustomerEntity)).toThrow(/authors write_once/);
+  });
+
+  it("authored default_visible:true wins — visibility stays in the legal authored family", () => {
+    const meta = reasonCustomerMeta();
+    meta.columns.push({ key: "deleted_at_reason", label_key: "x.dar", type: "badge", order: 30, default_visible: true } as never);
+    const out = withColumnConstraints(meta, CcReasonCustomerEntity);
+    expect(out.columns.find((c) => c.key === "deleted_at_reason")!.default_visible).toBe(true);
   });
 });

@@ -218,6 +218,19 @@ type ColumnRegistration = {
    *  logic). The binding's default sequence code is NEVER authored here —
    *  it derives as `<table>.<field>` at persistence-meta resolution. */
   seqBound?: SequenceDecl;
+  /** `@IanaOf("instantProp")` — the column persists the IANA zone id of the
+   *  instant stored in the named partner column. The pair is coordinated
+   *  by ONE widget and the binding derives the served
+   *  `datetime_iana_toggle` on the partner column. */
+  ianaOf?: string;
+  /** `@ReasonOf("fieldProp")` — the column persists the reason (label_key
+   *  verbatim) of the change of the named parent field. The binding owns
+   *  the write-once + badge + no-form-widget lifecycle and auto-derives
+   *  the graph/vocabulary companion dict entities. */
+  reasonOf?: string;
+  /** `@WriteOnce()` — write-once lifecycle declaration: settable while
+   *  empty, frozen once set, forever. Derives the served `write_once`. */
+  writeOnce?: boolean;
 };
 
 /**
@@ -292,6 +305,19 @@ type ClassEntityMeta = {
   notColumnKeys: Set<PropertyKey>;
   /** `@AuditTrail()` — entity has audit trail table */
   isAuditable?: boolean;
+  /** Factory-synthesized `@ReasonOf` companion — fixed shape, no source file:
+   *  the schema pipeline resolves its columns through the runtime cascade
+   *  (exact for the factory-controlled shape), never static extraction. */
+  reasonCompanion?: boolean;
+  /** The binding facts a companion serves — set on BOTH companions (vocab
+   *  and graph): the nav derivation builds the vertical settings path
+   *  `/{ownerTable}/{parentField}/{reasons|reason_graphs}` from them
+   *  (TIC-26), never from name surgery. */
+  reasonCompanionOf?: { ownerTable: string; parentField: string; kind: "vocab" | "graph" };
+  /** Set ONLY on the VOCABULARY companion (never the graph): the binding it
+   *  serves — the write path's orphaning-prevention (TIC-18/TIC-24) resolves
+   *  the sibling graph table from these facts, never from name surgery. */
+  reasonVocabularyOf?: { ownerTable: string; parentField: string };
   /** `@AuditTrail({retention})` — audit-table retention override (default `"12 months"`) */
   auditRetention?: string;
   /** `@AuditTrailEntity()` — entity IS an audit trail table (read-only audit log) */
@@ -897,6 +923,106 @@ export function SequenceField(decl: SequenceDecl): PropertyDecorator {
   };
 }
 
+/** Marks a plain text/varchar column as the IANA-zone partner of the named
+ *  instant column — `@IanaOf("onboarding_at")` on `onboarding_time_zone`.
+ *  The pair shares ONE widget (the datetime wheel picker): the user picks a
+ *  wall-clock time in a known zone and the write carries BOTH columns
+ *  atomically — the UTC instant into the partner, the zone id here.
+ *
+ *  The class owns the binding: the partner's served meta derives
+ *  `datetime_iana_toggle` from this declaration and hand-authoring the
+ *  toggle is a construction error. A datetime column WITHOUT an IANA
+ *  partner is simply UTC on the wire — never browser-zone.
+ *
+ *  Accepted shape (positive form): a physical, business-owned text/varchar
+ *  column — not a key, not a ref, not a partition/retention/audit/deletable/
+ *  synchronizable/clone facet, not sequence-bound — whose partner is a
+ *  `timestamptz` instant column on the same entity. One IANA partner per
+ *  instant. Anything outside that shape is a boot error at declaration or
+ *  resolution time, never a runtime surprise. */
+export function IanaOf(instantField: string): PropertyDecorator {
+  return function (target: object, propertyKey: string | symbol) {
+    const ctor = (target as { constructor: Function }).constructor;
+    const where = `${ctor.name}.${String(propertyKey)}`;
+    if (typeof instantField !== "string" || instantField.trim() === "") {
+      throw new TypeError(`${where}: @IanaOf requires the instant partner property name`);
+    }
+    if (instantField === String(propertyKey)) {
+      throw new TypeError(`${where}: @IanaOf cannot bind the column to itself`);
+    }
+    touchColumn(ctor, propertyKey).ianaOf = instantField;
+  };
+}
+
+/** Marks a class as a factory-synthesized `@ReasonOf` companion entity.
+ *  Reflection metadata — survives transpilation like every class fact;
+ *  the schema pipeline reads it to pick the runtime-cascade resolution. */
+export function markReasonCompanion(ctor: Function, of?: { ownerTable: string; parentField: string; kind: "vocab" | "graph" }): void {
+  ensureMeta(ctor).reasonCompanion = true;
+  if (of) ensureMeta(ctor).reasonCompanionOf = of;
+}
+
+/** Marks the VOCABULARY companion of a @ReasonOf binding with its binding
+ *  facts — the orphaning-prevention enforcement (TIC-24) is data-driven,
+ *  never name-surgery-driven. Applied by the factory at synthesis time. */
+export function markReasonVocabulary(ctor: Function, ownerTable: string, parentField: string): void {
+  ensureMeta(ctor).reasonVocabularyOf = { ownerTable, parentField };
+}
+
+/** Marks a plain nullable text/varchar column as the REASON of the named
+ *  parent field — `@ReasonOf("deleted_at")` on `deleted_at_reason`. When the
+ *  parent field changes, the write path asks WHY through the merged confirm
+ *  dialog; the column persists the chosen vocabulary row's `label_key`
+ *  verbatim so the record is self-contained history (the badge translates
+ *  through i18n, never dependent on the vocabulary row lifecycle).
+ *
+ *  The binding carries the full ratified contract: write-once lifecycle,
+ *  badge rendering, no form widget, hidden-by-default but toggleable list
+ *  column, the auto-derived graph/vocabulary companion dict entities, and
+ *  the write-path interception — all derived, never hand-authored.
+ *
+ *  Accepted shape (positive form): a physical, business-owned, NULLABLE
+ *  text/varchar column — not a key, not a ref, not a partition/retention/
+ *  audit/deletable/synchronizable/clone facet, not sequence-bound — whose
+ *  parent is a physical column of the same entity. One reason column per
+ *  parent field. Anything outside that shape is a boot error at declaration
+ *  or resolution time, never a runtime surprise. */
+export function ReasonOf(parentField: string): PropertyDecorator {
+  return function (target: object, propertyKey: string | symbol) {
+    const ctor = (target as { constructor: Function }).constructor;
+    const where = `${ctor.name}.${String(propertyKey)}`;
+    if (typeof parentField !== "string" || parentField.trim() === "") {
+      throw new TypeError(`${where}: @ReasonOf requires the parent field property name`);
+    }
+    if (parentField === String(propertyKey)) {
+      throw new TypeError(`${where}: @ReasonOf cannot bind the column to itself`);
+    }
+    touchColumn(ctor, propertyKey).reasonOf = parentField;
+  };
+}
+
+/** Marks a plain business column as write-once — settable while EMPTY,
+ *  frozen once set, forever. Lifecycle is the value's own nature: there is
+ *  no correction path and permission-based edit rights (field security) are
+ *  a different concept never conflated with it.
+ *
+ *  The class owns the lifecycle: the served `write_once` derives from this
+ *  declaration and hand-authoring it is a construction error. Composition:
+ *  `immutable` is stricter (frozen after create even when empty) — declaring
+ *  both is contradictory and rejected at meta construction.
+ *
+ *  Accepted shape (positive form): a physical, business-owned column — not
+ *  a key, not a partition/retention/audit/deletable/synchronizable/clone
+ *  facet, not sequence-bound (server-owned values have no user write-once
+ *  lifecycle). On an `@IanaOf` pair the freeze is atomic on the pair: once
+ *  the instant is first written both columns freeze. */
+export function WriteOnce(): PropertyDecorator {
+  return function (target: object, propertyKey: string | symbol) {
+    const ctor = (target as { constructor: Function }).constructor;
+    touchColumn(ctor, propertyKey).writeOnce = true;
+  };
+}
+
 /** Marks an entity as having an audit trail table.
  *  `options.retention` overrides the audit-table retention window —
  *  default `"12 months"` (audit is a bounded operational cost, not an
@@ -1253,6 +1379,19 @@ export type EntityPersistenceMeta = {
   tableName: string;
   /** `@AuditTrail()` — entity has audit trail table */
   isAuditable?: boolean;
+  /** Factory-synthesized `@ReasonOf` companion — fixed shape, no source file:
+   *  the schema pipeline resolves its columns through the runtime cascade
+   *  (exact for the factory-controlled shape), never static extraction. */
+  reasonCompanion?: boolean;
+  /** The binding facts a companion serves — set on BOTH companions (vocab
+   *  and graph): the nav derivation builds the vertical settings path
+   *  `/{ownerTable}/{parentField}/{reasons|reason_graphs}` from them
+   *  (TIC-26), never from name surgery. */
+  reasonCompanionOf?: { ownerTable: string; parentField: string; kind: "vocab" | "graph" };
+  /** Set ONLY on the VOCABULARY companion (never the graph): the binding it
+   *  serves — the write path's orphaning-prevention (TIC-18/TIC-24) resolves
+   *  the sibling graph table from these facts, never from name surgery. */
+  reasonVocabularyOf?: { ownerTable: string; parentField: string };
   /** `@AuditTrail({retention})` — audit-table retention override (default `"12 months"`) */
   auditRetention?: string;
   /** `@AuditTrailEntity()` — entity IS an audit trail table (read-only audit log) */
@@ -1300,6 +1439,17 @@ export type EntityPersistenceMeta = {
       /** `@SequenceField` — resolved binding: authored decl + derived
        *  default code `<table>.<field>`. */
       seqBound?: SequenceBound;
+      /** `@IanaOf` — the instant partner column (sqlName) this zone column
+       *  binds to. Derives `datetime_iana_toggle` on the partner's served
+       *  meta; the class owns the binding. */
+      ianaOf?: string;
+      /** `@ReasonOf` — the parent field column (sqlName) whose change this
+       *  reason column annotates. Derives write-once + badge + no-form-widget
+       *  on the served meta; the class owns the binding. */
+      reasonOf?: string;
+      /** `@WriteOnce` — write-once lifecycle: settable while empty, frozen
+       *  once set. Derives the served `write_once`; the class owns it. */
+      writeOnce?: boolean;
       castInJoin?: string;
       /** `@Partition()` — RANGE partition key marker + options. */
       isPartition?: boolean;
@@ -1524,12 +1674,160 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
       const boundName = `${tableName}.${reg.sqlName}`;
       entry.seqBound = { ...reg.seqBound, name: boundName, uuid: sequenceBoundUuid(boundName) };
     }
+    if (reg.writeOnce === true) {
+      // Positive-form enforcement: write-once is a USER-write lifecycle —
+      // server-owned values (keys, audit/deletion/sync/clone bookkeeping,
+      // partition/retention structure, sequence-generated) have no such
+      // nature and the combination is a boot error, never a runtime surprise.
+      const facet = reg.isKey ? "key"
+        : reg.isPartition ? "partition"
+        : reg.isRetention ? "retention"
+        : reg.isAuditable ? "auditable"
+        : reg.isDeletable ? "deletable"
+        : reg.isSynchronizable ? "synchronizable"
+        : reg.isClone ? "clone"
+        : reg.seqBound !== undefined ? "sequence-bound"
+        : undefined;
+      if (facet !== undefined) {
+        throw new TypeError(
+          `${entityClassName}.${propertyKey}: @WriteOnce on a ${facet} column — ` +
+            `write-once is a user-write lifecycle on plain business columns`,
+        );
+      }
+      entry.writeOnce = true;
+    }
     if (reg.castInJoin !== undefined) entry.castInJoin = reg.castInJoin;
     if (reg.isPartition !== undefined) entry.isPartition = reg.isPartition;
     if (reg.partitionOpts !== undefined) entry.partitionOpts = reg.partitionOpts;
     if (reg.isRetention !== undefined) entry.isRetention = reg.isRetention;
     if (reg.retentionOpts !== undefined) entry.retentionOpts = reg.retentionOpts;
     columns[reg.sqlName] = entry;
+  }
+
+  // ── @IanaOf resolution — the binding is class-internal, so validation
+  //    runs against the fully resolved column map (declaration-order free).
+  //    Positive form: a plain business text/varchar column whose partner is
+  //    a timestamptz instant column of the same entity; one zone partner
+  //    per instant. */
+  const ianaBoundInstants = new Map<string, string>();
+  for (const [propKey, reg] of colMap) {
+    if (reg.ianaOf === undefined) continue;
+    const propertyKey = String(propKey);
+    const where = `${entityClassName}.${propertyKey}`;
+    const entry = columns[reg.sqlName];
+    if (reg.seqBound !== undefined) {
+      throw new TypeError(
+        `${where}: @IanaOf cannot combine with @SequenceField — ` +
+          `a column is either sequence-generated or a user-picked zone, never both`,
+      );
+    }
+    const facet = reg.refEntity !== undefined ? "ref"
+      : reg.foreignKey !== undefined ? "foreignKey"
+      : reg.isKey ? "key"
+      : reg.isPartition ? "partition"
+      : reg.isRetention ? "retention"
+      : reg.isAuditable ? "auditable"
+      : reg.isDeletable ? "deletable"
+      : reg.isSynchronizable ? "synchronizable"
+      : reg.isClone ? "clone"
+      : undefined;
+    if (facet !== undefined) {
+      throw new TypeError(
+        `${where}: @IanaOf on a ${facet} column — ` +
+          `iana-partner columns are plain business text columns`,
+      );
+    }
+    if (entry.inferredPgType !== "text" && !entry.inferredPgType.startsWith("varchar")) {
+      throw new TypeError(
+        `${where}: @IanaOf requires text/varchar storage, got "${entry.inferredPgType}"`,
+      );
+    }
+    const partnerReg = colMap.get(reg.ianaOf);
+    if (partnerReg === undefined) {
+      throw new TypeError(
+        `${where}: @IanaOf("${reg.ianaOf}") names no column on the entity class — ` +
+          `the partner is referenced by its class property name`,
+      );
+    }
+    const partnerEntry = columns[partnerReg.sqlName];
+    if (!partnerEntry.inferredPgType.startsWith("timestamptz")) {
+      throw new TypeError(
+        `${where}: @IanaOf partner "${reg.ianaOf}" must be a timestamptz instant column, ` +
+          `got "${partnerEntry.inferredPgType}" — a wall-clock pick resolves to a UTC instant`,
+      );
+    }
+    const existing = ianaBoundInstants.get(partnerReg.sqlName);
+    if (existing !== undefined) {
+      throw new TypeError(
+        `${where}: instant column "${partnerReg.sqlName}" is already bound to IANA column "${existing}" — ` +
+          `one zone partner per instant`,
+      );
+    }
+    ianaBoundInstants.set(partnerReg.sqlName, reg.sqlName);
+    entry.ianaOf = partnerReg.sqlName;
+  }
+
+  // ── @ReasonOf resolution — the binding is class-internal, so validation
+  //    runs against the fully resolved column map (declaration-order free).
+  //    Positive form: a plain nullable business text/varchar column whose
+  //    parent is a physical column of the same entity; one reason column
+  //    per parent field. */
+  const reasonBoundFields = new Map<string, string>();
+  for (const [propKey, reg] of colMap) {
+    if (reg.reasonOf === undefined) continue;
+    const propertyKey = String(propKey);
+    const where = `${entityClassName}.${propertyKey}`;
+    const entry = columns[reg.sqlName];
+    if (reg.seqBound !== undefined) {
+      throw new TypeError(
+        `${where}: @ReasonOf cannot combine with @SequenceField — ` +
+          `a column is either sequence-generated or a user-captured reason, never both`,
+      );
+    }
+    const facet = reg.refEntity !== undefined ? "ref"
+      : reg.foreignKey !== undefined ? "foreignKey"
+      : reg.isKey ? "key"
+      : reg.isPartition ? "partition"
+      : reg.isRetention ? "retention"
+      : reg.isAuditable ? "auditable"
+      : reg.isDeletable ? "deletable"
+      : reg.isSynchronizable ? "synchronizable"
+      : reg.isClone ? "clone"
+      : undefined;
+    if (facet !== undefined) {
+      throw new TypeError(
+        `${where}: @ReasonOf on a ${facet} column — ` +
+          `reason columns are plain business text columns`,
+      );
+    }
+    if (entry.inferredPgType !== "text" && !entry.inferredPgType.startsWith("varchar")) {
+      throw new TypeError(
+        `${where}: @ReasonOf requires text/varchar storage, got "${entry.inferredPgType}" — ` +
+          `the column persists the vocabulary row label_key verbatim`,
+      );
+    }
+    if (entry.nullable !== true) {
+      throw new TypeError(
+        `${where}: @ReasonOf requires a nullable column — ` +
+          `the reason is empty until the first change of the parent field`,
+      );
+    }
+    const parentReg = colMap.get(reg.reasonOf);
+    if (parentReg === undefined) {
+      throw new TypeError(
+        `${where}: @ReasonOf("${reg.reasonOf}") names no column on the entity class — ` +
+          `the parent field is referenced by its class property name`,
+      );
+    }
+    const existing = reasonBoundFields.get(parentReg.sqlName);
+    if (existing !== undefined) {
+      throw new TypeError(
+        `${where}: field "${parentReg.sqlName}" is already bound to reason column "${existing}" — ` +
+          `one reason column per parent field`,
+      );
+    }
+    reasonBoundFields.set(parentReg.sqlName, reg.sqlName);
+    entry.reasonOf = parentReg.sqlName;
   }
 
   // ── @Calculated resolution — projections, never physical columns ──────
@@ -1909,6 +2207,8 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
     tableSchema: effectiveSchema,
     tableName,
     isAuditable: inherited((m) => m.isAuditable),
+    reasonCompanion: inherited((m) => m.reasonCompanion),
+    reasonVocabularyOf: inherited((m) => m.reasonVocabularyOf),
     isAuditTrailEntity: inherited((m) => m.isAuditTrailEntity),
     auditTrailChangedByColumn: inherited((m) => m.auditTrailChangedByColumn),
     partition,

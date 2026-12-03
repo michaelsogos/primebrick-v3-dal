@@ -15,6 +15,7 @@
  */
 
 import { builtinSequenceEntityDecl, builtinSequenceNav, builtinSequenceRpc, type BuiltinDeclCtx } from "./sequence-decl.js";
+import { reasonCompanionEntityDecls } from "./reason-companions-decl.js";
 
 export const BUILTIN_DECL_REGISTRY_KEY = Symbol.for("primebrick.builtin-entity-decl-factories");
 
@@ -27,8 +28,8 @@ export interface BuiltinDeclFactory {
    *  merges these into makeServiceRoutes' `rpc` input verbatim. */
   rpc?: (ctx: BuiltinDeclCtx) => Record<string, unknown>[];
   /** Nav contribution — appended LAST inside the named sibling's nav/routes
-   *  by createMicroservice (array position IS the order at every level;
-   *  builtins always sort after every module-authored leaf). The sibling
+   *  by createMicroservice (pinned `order` wins at render, unpinned sort alphabetically —
+   *  array position no longer carries ordering semantics). The sibling
    *  is auto-created when the module declares none. */
   nav?: (ctx: BuiltinDeclCtx) => BuiltinNavContribution;
 }
@@ -64,4 +65,13 @@ registerBuiltinEntityDeclFactory({
   make: (ctx) => [builtinSequenceEntityDecl(ctx)],
   rpc: (ctx) => builtinSequenceRpc(ctx),
   nav: (ctx) => builtinSequenceNav(ctx),
+});
+
+// `@ReasonOf` companions — the L1 graph + L2 vocabulary dict pages mount by
+// construction for every binding the service's entity registry recorded.
+// No nav/rpc contribution: dict leaves derive inside `deriveEntityNav`
+// from the `dict` facet alone (DictEntityBase carries `@Dict`).
+registerBuiltinEntityDeclFactory({
+  id: "dal.reason-companions",
+  make: (ctx) => reasonCompanionEntityDecls(ctx),
 });
