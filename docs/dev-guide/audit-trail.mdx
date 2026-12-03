@@ -16,6 +16,74 @@ This page covers the `@AuditTrailEntity()` side: the generic `AuditLogEntity`,
 the `tableName` override, automatic audit log writing in write ops, and the
 `buildAuditTrailJoins()` helper.
 
+## Why audit works this way — intent and compliance
+
+The audit trail is **operational memory of work**: who did what, when, on which
+record. The GDPR is not its purpose — it is the **constraint** the design is
+built to satisfy, and every seemingly odd choice below exists because of that
+constraint.
+
+### Frozen write-time attribution
+
+The actor columns and audit rows store the actor reference (a user uuid or a
+system writer name). At write time the DAL **also resolves and freezes the
+actor's display name into the row itself** (`changed_by_name`). This is
+deliberate, and it is the single most important design decision in this
+subsystem:
+
+- A person can be **erased** — their profile, credentials and preferences must
+  be deletable — **without erasing the history of the work they performed**.
+  Erasure removes the person, never their operational signature.
+- The frozen name is **minimal** (a display name string, nothing else) and
+  **attribution-only** — it is never joined back to a live identity, so a
+  renamed or deleted profile cannot rewrite history.
+- Reading the audit trail **prefers the frozen snapshot** and falls back to the
+  live profile join only for legacy rows written before the snapshot existed
+  (and for nothing else — a live resolution must never rewrite history).
+
+### The legal basis — why this is defensible
+
+This design is not a loophole; it is the shape the regulation itself suggests:
+
+- **GDPR art. 17(3)(b)(e)** — the right to erasure yields to compliance with
+  legal obligations and to the establishment, exercise or defence of legal
+  claims.
+- **CGUE C-484/24** — the Court confirms that erasure obligations are
+  conditional, not absolute, where other legal purposes persist.
+- Operational attribution inside a work tool is a **legitimate by-product of
+  employment**, not surveillance: the record of who did the work belongs to
+  the organization's operational continuity.
+- **art. 5(2) accountability** — the controller must be able to *demonstrate*
+  compliance; a history that rewrites itself would be worthless as evidence.
+
+**Canonical art. 30 phrasing** — for records of processing activities, cite
+the audit trail as:
+
+> "Operational attribution records: for each business record, the system
+> retains the identity of the user who performed each significant operation
+> (creation, modification, deletion), the timestamp and the field-level
+> changes. The display name is frozen at the time of the operation and is
+> retained for 12 months for purposes of operational continuity, legal
+> defence and compliance demonstration (art. 6(1)(f) legitimate interest;
+> art. 17(3)(b)(e) exceptions to erasure)."
+
+### Retention — bounded by construction
+
+Audit tables are partitioned and **retentioned: 12 months by default, then
+the data is physically dropped** — automatically, by the platform's partition
+maintenance. The duration is declared in entity metadata through the
+`@AuditTrail({ retention })` decorator (default `"12 months"`); changing it
+is a governed schema change, never a hidden database edit. The retention
+applies even to non-partitioned legacy audit tables through a row-level sweep —
+retention never depends on physical shape.
+
+### What erasure means here
+
+When a user exercises the right to erasure (the future GDPR lifecycle system
+orchestrates it): profile, credentials and preferences are deleted — and the
+frozen display name on their past work **survives, by design and by law**.
+What does NOT survive is anything beyond that minimal attribution string.
+
 ## How audit fits together
 
 <Mermaid chart={`sequenceDiagram
@@ -64,6 +132,7 @@ CREATE TABLE customers_audit (
   action       TEXT        NOT NULL,  -- INSERT | UPDATE | SOFT_DELETE | HARD_DELETE | RESTORE
   changed_at   TIMESTAMPTZ NOT NULL,
   changed_by   TEXT        NOT NULL,  -- actor UUID or "system"
+  changed_by_name TEXT             -- frozen write-time display name (NULL only on pre-snapshot legacy rows)
   version      INTEGER     NOT NULL,
   delta        JSONB
 );

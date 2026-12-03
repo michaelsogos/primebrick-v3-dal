@@ -45,6 +45,12 @@ This entity has NO
 | action | `string` |  |
 | changed_at | `Date` |  |
 | changed_by | `string` |  |
+| changed_by_name | `string \| null` | Frozen write-time snapshot of the actor's display name — the
+ privacy-compliant attribution design: erasing a profile removes the
+ person, never their operational signature (CGUE C-484/24 + art.
+ 17(3)(b)(e) GDPR — legal obligation/legal claims yield). NULL on
+ legacy rows and orphan actors — the read path falls back to the
+ live join / raw value there. |
 | version | `number` |  |
 | delta | `Record<string, { old: unknown; new: unknown }>` |  |
 
@@ -426,6 +432,18 @@ is available here.
 |-----------|------|-------------|
 | options | `FindOptions` |  |
 
+#### `DomainService.checkExists(conditions): Promise<boolean>`
+
+`checkExists` — wire-shaped unique probe backing the derived
+ `GET check-exists` route: conditions arrive as list filters
+ (`{field, op, value}` — already group-validated upstream by the
+ SDK route), translate through the SAME list-filter machinery and
+ probe `SELECT EXISTS` alive-by-default. Never a count, never a row.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| conditions | `ListFilterCondition[]` |  |
+
 #### `DomainService.query(fields, options): Promise<TResult[]>`
 
 `query` — the single named internal door for code-authored reads the
@@ -469,19 +487,21 @@ is available here.
 | body | `Record<string, unknown> & { version: bigint }` |  |
 | tx | `Repository` |  |
 
-#### `DomainService.delete(uuid, version): Promise<TEntity>`
+#### `DomainService.delete(uuid, version, reasons): Promise<TEntity>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | uuid | `string` |  |
 | version | `bigint` |  |
+| reasons | `Record<string, string>` |  |
 
-#### `DomainService.restore(uuid, version): Promise<TEntity>`
+#### `DomainService.restore(uuid, version, reasons): Promise<TEntity>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | uuid | `string` |  |
 | version | `bigint` |  |
+| reasons | `Record<string, string>` |  |
 
 #### `DomainService.purge(uuid, version): Promise<TEntity>`
 
@@ -496,17 +516,19 @@ is available here.
 |-----------|------|-------------|
 | uuids | `string[]` |  |
 
-#### `DomainService.bulkDelete(items): Promise<unknown>`
+#### `DomainService.bulkDelete(items, reasons): Promise<unknown>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | items | `BulkItem[]` |  |
+| reasons | `Record<string, string>` |  |
 
-#### `DomainService.bulkRestore(items): Promise<unknown>`
+#### `DomainService.bulkRestore(items, reasons): Promise<unknown>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | items | `BulkItem[]` |  |
+| reasons | `Record<string, string>` |  |
 
 #### `DomainService.bulkUpdate(items): Promise<unknown>`
 
@@ -698,6 +720,24 @@ Code: `PAGE_OUT_OF_RANGE`. TS-originated. HTTP 400.
 |-----------|------|-------------|
 | message | `string` |  |
 | detail | `unknown` |  |
+
+### `ReasonOrphaningError`
+
+Reason-vocabulary write refused because it would orphan an active
+ reason-graph path — carries the ERR14 stable code: consumers (the FE
+ dialog, bulk runners) branch on the literal to explain WHY the delete
+ is refused. Extends `ValidationError`: an orphaning write IS a
+ validation failure — the write is refused before any row lands.
+
+| Property | Type | Description |
+|----------|------|-------------|
+| code | `"ERR14"` |  |
+
+#### `ReasonOrphaningError(message)`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| message | `string` |  |
 
 ### `RecordVanishedError`
 
@@ -930,7 +970,7 @@ Read-only column-usage analysis for a sequence pattern — the
 |-----------|------|-------------|
 | spec | `{ seq: { uuid: string }; table: string; column: string; sez: string \| null; sez2: string \| null; sez3: string \| null; at: Date }` |  |
 
-#### `Repository.distinctAuditActors(entity): Promise<{ value: string; label: string }[]>`
+#### `Repository.distinctAuditActors(entity, opts): Promise<{ items: { value: string; label: string; group: number }[]; total: bigint }>`
 
 distinctAuditActors — the governed vocabulary behind
 `options_source:"audit.actors"`: DISTINCT values across the entity's
@@ -946,6 +986,7 @@ plain entity-ref combo could never offer them.
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | entity | `EntityClass` |  |
+| opts | `{ page: number; page_size: number; search: string }` |  |
 
 #### `Repository.truncate(entity, options): Promise<void>`
 
@@ -1194,13 +1235,13 @@ a subclass is useless the moment anything instantiates it).
 | binding_key | `string \| null` | Series identity for declared bindings — `<table>.<field>` (or
  `…@expr_<hash>`); written ONLY by the system at binding
  materialize, never a write key. Operator rows keep NULL. |
-| revive_every | `string \| null` | Revive spec `'N (day|week|month|quarter|year)[s]' | 'at <RFC3339>'`
+| revive_every | `string \| null` | Revive spec `'N (day|week|month|quarter|year)[s]' | '@at <RFC3339>'` (bare `'at'` parses read-compatible)
  — cadence-derived expiry, or an explicit pin on the `expire_at`
  axis (the literal never propagates: the clone sanitizes it to NULL
  and the successor lives as the permanent final generation). Stored
  as varchar to keep the closed wire format verbatim (PG `interval`
  output normalizes '3 months'→'3 mons', breaking round-trip). |
-| revive_grace | `string \| null` | Overlap spec `'N unit' | 'until <RFC3339>'` — how long the retired
+| revive_grace | `string \| null` | Overlap spec `'N unit' | '@until <RFC3339>'` (bare `'until'` read-compatible) — how long the retired
  row survives `expire_at` so backdated `at` still resolves it, or a
  direct `switch_at` pin (literal sanitized to NULL on successors).
  Editable — moves only `switch_at`. |
@@ -1392,6 +1433,18 @@ is available here.
 |-----------|------|-------------|
 | options | `FindOptions` |  |
 
+#### `SequencesService.checkExists(conditions): Promise<boolean>`
+
+`checkExists` — wire-shaped unique probe backing the derived
+ `GET check-exists` route: conditions arrive as list filters
+ (`{field, op, value}` — already group-validated upstream by the
+ SDK route), translate through the SAME list-filter machinery and
+ probe `SELECT EXISTS` alive-by-default. Never a count, never a row.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| conditions | `ListFilterCondition[]` |  |
+
 #### `SequencesService.query(fields, options): Promise<TResult[]>`
 
 `query` — the single named internal door for code-authored reads the
@@ -1420,19 +1473,21 @@ is available here.
 | fields | `FieldProjector[] \| null` |  |
 | options | `FindOptions` |  |
 
-#### `SequencesService.delete(uuid, version): Promise<SequenceEntity & Record<string, unknown>>`
+#### `SequencesService.delete(uuid, version, reasons): Promise<SequenceEntity & Record<string, unknown>>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | uuid | `string` |  |
 | version | `bigint` |  |
+| reasons | `Record<string, string>` |  |
 
-#### `SequencesService.restore(uuid, version): Promise<SequenceEntity & Record<string, unknown>>`
+#### `SequencesService.restore(uuid, version, reasons): Promise<SequenceEntity & Record<string, unknown>>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | uuid | `string` |  |
 | version | `bigint` |  |
+| reasons | `Record<string, string>` |  |
 
 #### `SequencesService.purge(uuid, version): Promise<SequenceEntity & Record<string, unknown>>`
 
@@ -1447,17 +1502,19 @@ is available here.
 |-----------|------|-------------|
 | uuids | `string[]` |  |
 
-#### `SequencesService.bulkDelete(items): Promise<unknown>`
+#### `SequencesService.bulkDelete(items, reasons): Promise<unknown>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | items | `BulkItem[]` |  |
+| reasons | `Record<string, string>` |  |
 
-#### `SequencesService.bulkRestore(items): Promise<unknown>`
+#### `SequencesService.bulkRestore(items, reasons): Promise<unknown>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | items | `BulkItem[]` |  |
+| reasons | `Record<string, string>` |  |
 
 #### `SequencesService.bulkUpdate(items): Promise<unknown>`
 
@@ -1633,7 +1690,7 @@ Thrown when a validation check fails (e.g. empty updates object, missing actor).
 
 | Property | Type | Description |
 |----------|------|-------------|
-| code | `"VALIDATION"` |  |
+| code | `string` |  |
 
 #### `ValidationError(message)`
 
@@ -1725,6 +1782,8 @@ The DAL calls `writeAudit` fire-and-forget (`.catch(logger?.error ?? noop)`).
 | action | `string` |  |
 | changed_at | `string` |  |
 | changed_by | `string` |  |
+| changed_by_name | `string \| null` | the write-time frozen attribution snapshot — null only on legacy rows
+ (pre-snapshot writes whose actor was already unresolvable at backfill). |
 | changed_by_display_name | `string \| null` |  |
 | changed_by_idp_code | `string \| null` |  |
 | version | `bigint` |  |
@@ -1798,6 +1857,13 @@ UI configuration for a selection-aware bulk CTA (endpoint-backed op
 |-------|------|-------------|
 | partial | `boolean` | `partial: true` — update semantics: only present keys validated,
  absent required fields skipped. Default false (create semantics). |
+| existing | `Record<string, unknown>` | `existing` — the pre-write row state (merged-record pattern, the
+ `assertTriggerShape` precedent: the predicate stays stateless, the
+ write caller supplies row state). Required to evaluate the
+ `write_once` lifecycle: a write-once column is writable while the
+ row holds no value, frozen forever once set — same-value rewrite
+ and clearing included (no correction path). Absent on create →
+ freeze vacuous (create IS the first write). |
 
 ### `CollaborationMeta`
 
@@ -2112,7 +2178,7 @@ A single validation finding. `path` is the entity field key (or a
 | Field | Type | Description |
 |-------|------|-------------|
 | path | `string` |  |
-| code | `"required" \| "immutable" \| "schema_mismatch" \| "invalid_type" \| "too_small" \| "too_big" \| "invalid_string" \| "invalid_json" \| "not_in_vocab"` |  |
+| code | `"required" \| "immutable" \| "write_once" \| "schema_mismatch" \| "invalid_type" \| "too_small" \| "too_big" \| "invalid_string" \| "invalid_json" \| "not_in_vocab" \| "incomplete_pair"` |  |
 | message | `string` |  |
 
 ### `IAuditableEntity`
@@ -2338,6 +2404,28 @@ sent as the initial SSE `snapshot` event on connect.
 | changed | `EntityChangedMarker \| null` | Most recent server-side change marker, or null if none in the TTL window. |
 | current_version | `number` | Current `version` of the entity (read from DB on snapshot build). |
 
+### `ReasonCondition`
+
+One condition leaf on a graph row — field + operator (+ value unless a null test).
+
+| Field | Type | Description |
+|-------|------|-------------|
+| field | `string` |  |
+| op | `FilterOperator` |  |
+| value | `unknown` |  |
+
+### `ReasonGraphRow`
+
+The engine-facing shape of a graph row — a superset of the dict-row wire shape.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| uuid | `string` |  |
+| sort | `number` |  |
+| condition | `ReasonCondition \| null` | Null condition = the catch-all default case; at most one per graph. |
+| value | `ReasonValue` |  |
+| deleted_at | `string \| null` |  |
+
 ### `RelationFacet`
 
 The `relation` facet — runtime-injected on served meta when the entity
@@ -2523,16 +2611,26 @@ Per-operation timeout override for dedicated-client work
 
 ### `VisibleKeyPrefs`
 
-Persisted column-visibility intent (storage schema v2): the user's
+Persisted column-visibility intent (storage schema v3): the user's
 deltas from `default_visible` — never the resolved set. Storing intent
 instead of the resolved array is what lets meta evolution (a column
 added later, a flipped `default_visible`) reach profiles that already
 persisted preferences: a key in neither list simply follows its own
 `default_visible`.
 
+v2 → v3: the v2 derivation wrote EVERY non-visible column into `hidden`
+— including default-hidden columns the user never chose to hide — and
+the persist effect fires at bootstrap, so merely visiting a list stored
+fake intent. When a decl later flipped `default_visible` false→true the
+polluted entries actively defeated the new default. v2 `hidden` arrays
+are irretrievably indistinguishable from genuine intent → the migration
+(`migrateVisibleKeyPrefs`) drops them wholesale; `shown` is genuine in
+every version (a default-hidden column can only enter the visible set
+through an explicit user toggle).
+
 | Field | Type | Description |
 |-------|------|-------------|
-| v | `2` |  |
+| v | `3` |  |
 | shown | `string[]` | Served keys the user shows despite `default_visible:false`. |
 | hidden | `string[]` | Served keys the user hides despite `default_visible:true`. |
 
@@ -2704,16 +2802,27 @@ bare lines in service output. Every library MUST route diagnostics through
 Design:
 - **Environment-neutral** — no Node APIs, no DOM, no OTel. `console` exists
   in every runtime; the default transport writes formatted lines there.
-- **Never bare** — even with zero wiring, output carries timestamp + level,
-  so an unconfigured library can never print a naked message again.
 - **Transport hook** — the runtime owner (the SDK in `createMicroservice`,
   or the BE at its own boot) installs ONE transport via
   setCoreLogTransport; entries then flow into the host pipeline
   (trace correlation, batching, OTel) and become indistinguishable from
   host logs. Libraries never know nor care.
-- **Zero state beyond the transport** — no level filtering here: when a
-  transport is wired the host pipeline already gates levels; the default
-  path emits everything (libraries log sparingly by contract).
+- **Buffer-and-replay** — library diagnostics often fire at import time
+  (module-level composition, e.g. entity meta), BEFORE the host has booted
+  far enough to wire the transport. Colors, service identity and tags are
+  runtime-context properties that cannot exist yet — so pre-wiring
+  emissions are NOT written bare: they are held in a bounded buffer and
+  replayed through the host pipeline at the first wiring, in order. The
+  lines then carry the correct `[service#version]` formatting because the
+  context they were missing at emission time finally exists.
+- **Buffer semantics** — cap 100, oldest dropped. Wiring `null` drops the
+  backlog without replay (test isolation). Environments that never wire
+  (vitest by design, thin CLI consumers) never surface the backlog —
+  library diagnostics are noise there by contract. If a host was wired
+  once and is later removed, emissions fall back to the default console
+  writer: buffering is a boot-time courtesy, not a permanent black hole.
+- **No level filtering here** — when a transport is wired the host
+  pipeline already gates levels; libraries log sparingly by contract.
 
 **Type:** `"debug" \| "info" \| "warn" \| "error"`
 
@@ -2880,7 +2989,7 @@ One WHERE condition of a filter preset — serialized verbatim as a
 
 Filter operators available for advanced filters.
 
-**Type:** `"=" \| "!=" \| ">" \| "<" \| ">=" \| "<=" \| "contains" \| "startsWith" \| "endsWith" \| "BETWEEN"`
+**Type:** `"=" \| "!=" \| ">" \| "<" \| ">=" \| "<=" \| "contains" \| "startsWith" \| "endsWith" \| "BETWEEN" \| "IS NULL" \| "IS NOT NULL"`
 
 ### `FilterPreset`
 
@@ -3458,6 +3567,25 @@ Persistent status derived from the latest non-heartbeat signal.
 
 **Type:** `"READING" \| "EDITING"`
 
+### `ReasonValue`
+
+The polymorphic value of a graph row — what happens when the row matches:
+- `none`   — no reason is asked nor written (the null path)
+- `fixed`  — the reason is written point-blank, no dialog
+- `subset` — the dialog offers exactly these vocabulary rows (intersected
+             with the active ones at evaluation time)
+- `all`    — the dialog offers the whole ACTIVE vocabulary dynamically:
+             rows added later enter automatically, soft-deleted rows exit
+             automatically — never a materialized array, never an update
+
+**Type:** `{ kind: "none" } \| { kind: "fixed"; reason: string } \| { kind: "subset"; reasons: string[] } \| { kind: "all" }`
+
+### `ReasonVerdict`
+
+The verdict — what the write path must do about the reason.
+
+**Type:** `{ kind: "none" } \| { kind: "fixed"; reason: string } \| { kind: "ask"; options: string[] }`
+
 ### `RemoteDepsManifest`
 
 `<chunk>.deps.json` — emitted next to each remote chunk at build time,
@@ -3727,6 +3855,10 @@ Host `vendor-manifest.json` — specifier → published vendor asset.
 
 **Type:** `typeof VENDOR_SPECIFIERS[number]`
 
+### `VersionDrift`
+
+**Type:** `"none" \| "patch" \| "minor" \| "major"`
+
 ### `ViewName`
 
 Table view names supported by entity list pages.
@@ -3836,7 +3968,7 @@ PG-originated errors and TS-originated errors share the same code.
 Convention: `ERR` + 2 digits. The `ER` class is outside the SQL-standard
 SQLSTATE classes (`00`–`99`), so PostgreSQL accepts it as a custom code.
 
-**Type:** `{ ERR01: "ERR01"; ERR02: "ERR02"; ERR03: "ERR03"; ERR04: "ERR04"; ERR05: "ERR05"; ERR06: "ERR06"; ERR07: "ERR07"; ERR08: "ERR08"; ERR09: "ERR09"; ERR10: "ERR10"; ERR11: "ERR11" }`
+**Type:** `{ ERR01: "ERR01"; ERR02: "ERR02"; ERR03: "ERR03"; ERR04: "ERR04"; ERR05: "ERR05"; ERR06: "ERR06"; ERR07: "ERR07"; ERR08: "ERR08"; ERR09: "ERR09"; ERR10: "ERR10"; ERR11: "ERR11"; ERR12: "ERR12"; ERR13: "ERR13"; ERR14: "ERR14" }`
 
 | Field | Value |
 |-------|-------|
@@ -3851,6 +3983,9 @@ SQLSTATE classes (`00`–`99`), so PostgreSQL accepts it as a custom code.
 | ERR09 | "ERR09" |
 | ERR10 | "ERR10" |
 | ERR11 | "ERR11" |
+| ERR12 | "ERR12" |
+| ERR13 | "ERR13" |
+| ERR14 | "ERR14" |
 
 ### `decimalFromPG`
 
@@ -4073,6 +4208,17 @@ treated from the merged record the caller passes.
 | warn | "" |
 | error | "" |
 
+### `MACHINE_SYNTAX_TEXT_FORMATS`
+
+Machine-syntax varchar formats — columns whose wire strings are canonical
+ encodings parsed by a dedicated codec/widget, NOT prose (`every 1 year`
+ is a reviver payload, not searchable text). Excluded from the `search_in`
+ scope even though their declared type is `text` — user-ratified 2026-11-26:
+ `sequence`/`actor_token` STAY searchable (ref display names/ref_keys are
+ human-meaningful text).
+
+**Type:** `ReadonlySet<string>`
+
 ### `MANIFEST_FILENAME`
 
 **Type:** `"MANIFEST.json"`
@@ -4103,6 +4249,16 @@ PostgreSQL `NUMERIC_MIN_SIG_DIGITS` (16). See `pgDivScale`.
 ### `ONE`
 
 **Type:** `Decimal`
+
+### `PAGE_SIZE_MAX`
+
+Hard ceiling on EVERY paged API, by construction — one page of thousands
+of rows is a resource attack, not a list request. The wire tolerates up
+to 250 and REJECTS beyond (fail-closed, ERR13/422) — never silently
+clamps. The FE never asks above 100. Uniform across CRUD and RPC routes:
+import the constant, never restate the number.
+
+**Type:** `250`
 
 ### `PartitionField`
 
@@ -4883,7 +5039,7 @@ Override SQL name / `pgType` / `nullable` only; otherwise the property is alread
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| col | `{ propertyKey: string; sqlName: string; isKey: boolean; isUnique: boolean; uniques: { name: string; order: number }[]; nullable: boolean; nullableAuthored: boolean; pgType: string; jsType: JsType; defaultSql: string; length: number; precision: number; scale: number; inferredPgType: string; usePostgresIdentity: boolean; isAuditable: boolean; auditableType: AuditableFieldType; isDeletable: boolean; deletableType: DeletableFieldType; isSynchronizable: boolean; synchronizableType: SynchronizableFieldType; isClone: boolean; cloneType: CloneFieldType; refEntity: string; seqBound: SequenceBound; castInJoin: string; isPartition: boolean; partitionOpts: PartitionOptions; isRetention: boolean; retentionOpts: { duration: string } }` |  |
+| col | `{ propertyKey: string; sqlName: string; isKey: boolean; isUnique: boolean; uniques: { name: string; order: number }[]; nullable: boolean; nullableAuthored: boolean; pgType: string; jsType: JsType; defaultSql: string; length: number; precision: number; scale: number; inferredPgType: string; usePostgresIdentity: boolean; isAuditable: boolean; auditableType: AuditableFieldType; isDeletable: boolean; deletableType: DeletableFieldType; isSynchronizable: boolean; synchronizableType: SynchronizableFieldType; isClone: boolean; cloneType: CloneFieldType; refEntity: string; seqBound: SequenceBound; ianaOf: string; reasonOf: string; writeOnce: boolean; castInJoin: string; isPartition: boolean; partitionOpts: PartitionOptions; isRetention: boolean; retentionOpts: { duration: string } }` |  |
 
 ### `columnSchemaLeaf(col): { type: string \| string[]; format: string; enum: string[] }`
 
@@ -5085,13 +5241,26 @@ built with an un-incrementable slot.
 | current | `string` |  |
 | every | `string` |  |
 
+### `deriveReasonCompanionEntities(owner): EntityClass[]`
+
+Synthesize the companion pair for ONE binding, or derive nothing. The
+ synthesis is declaration-equivalent: the same decorators a hand-authored
+ module entity would carry, applied programmatically in canonical order.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| owner | `EntityClass` |  |
+
 ### `deriveVisibleKeyPrefs(visibleKeys, columns): VisibleKeyPrefs`
 
 Derive the persistable intent from the resolved set + served columns:
  `shown` = visible keys that are not default-visible;
- `hidden` = served columns absent from the visible set. A legacy v1
- array migrates losslessly through the same derivation — identical
- render, unlocked evolution.
+ `hidden` = DEFAULT-VISIBLE columns absent from the visible set — the
+ user's explicit hides, never the default-hidden columns (recording
+ those as intent would pin them against any future `default_visible`
+ flip — the v2 pollution bug). A legacy v1 array migrates through the
+ same derivation: columns hidden because the old decl default-hid them
+ are correctly NOT captured as intent.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -5111,11 +5280,11 @@ facet; redeclaring on a concrete class replaces it wholesale.
 
 ### `diffVendorRequirements(requires, manifest): VendorMismatch[]`
 
-Vendor compatibility check — exact-match policy. A remote chunk compiled
-against a different version of a vendored package is incompatible:
-`svelte/internal/*` is not a stable API and each union bundle's export set
-may change between versions. The remedy is rebuilding the remote chunk —
-a semver-tolerant handshake would only defer an opaque import failure.
+Vendor compatibility diff — exact-match detection. The diff itself stays
+exact (every difference is reported); what a mismatch MEANS is the
+caller's policy, informed by versionDrift severity — see the
+proportional drift policy (2026-11-27): enforcement lives at lint time,
+runtime blocks are reserved for genuinely incompatible shapes.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -5210,6 +5379,17 @@ Numeric equality ignoring scale — `eq(1.0, 1.00)` is `true`.
 |-----------|------|-------------|
 | a | `DecimalInput` |  |
 | b | `DecimalInput` |  |
+
+### `evaluateCondition(cond, record): boolean`
+
+The per-operator predicate. SQL-honest null semantics: a nullish field
+value only matches the null-test operators — every comparison against
+null is unknown, hence false. `IS NULL`/`IS NOT NULL` take no value.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| cond | `ReasonCondition` |  |
+| record | `Record<string, unknown>` |  |
 
 ### `extJsonParse(text): T`
 
@@ -5393,6 +5573,21 @@ Snapshot fragment for one
 | ctor | `EntityClass` |  |
 | tableSchema | `string` |  |
 
+### `getOperatorsForColumn(col): FilterOperator[]`
+
+Column-aware operator set — the SEMANTIC derivation every filter surface
+must use. A governed-vocabulary column (`options_source` — timezones,
+currencies, census subjects…) or an entity `ref` renders a combobox
+value picker: the user picks whole values, never free text, so textual
+operators (contains/startsWith/endsWith) are unfillable nonsense and
+ordering comparisons on uuid refs are meaningless — equality only. The
+bare-type `getOperatorsForColumnType` remains for callers that only
+have a type string; surfaces with the column contract use THIS.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| col | `Pick<MetaColumn, "type"> & Partial<Pick<MetaColumn, "nullable" \| "options_source">>` |  |
+
 ### `getOperatorsForColumnType(columnType): FilterOperator[]`
 
 Operators available for a given column UI type.
@@ -5456,6 +5651,30 @@ bare numeric string), `vector` → `Vector`.
 |-----------|------|-------------|
 | instance | `T` |  |
 | meta | `EntityPersistenceMeta` |  |
+
+### `IanaOf(instantField): PropertyDecorator`
+
+Marks a plain text/varchar column as the IANA-zone partner of the named
+ instant column — `@IanaOf("onboarding_at")` on `onboarding_time_zone`.
+ The pair shares ONE widget (the datetime wheel picker): the user picks a
+ wall-clock time in a known zone and the write carries BOTH columns
+ atomically — the UTC instant into the partner, the zone id here.
+
+ The class owns the binding: the partner's served meta derives
+ `datetime_iana_toggle` from this declaration and hand-authoring the
+ toggle is a construction error. A datetime column WITHOUT an IANA
+ partner is simply UTC on the wire — never browser-zone.
+
+ Accepted shape (positive form): a physical, business-owned text/varchar
+ column — not a key, not a ref, not a partition/retention/audit/deletable/
+ synchronizable/clone facet, not sequence-bound — whose partner is a
+ `timestamptz` instant column on the same entity. One IANA partner per
+ instant. Anything outside that shape is a boot error at declaration or
+ resolution time, never a runtime surprise.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| instantField | `string` |  |
 
 ### `Index(spec): ClassDecorator`
 
@@ -5630,6 +5849,16 @@ Excludes the property from meta schema / migration and from future DAL queries.
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | d | `DecimalInput` |  |
+
+### `isPrimebrickVendorSpecifier(specifier): boolean`
+
+`@primebrick/*` specifiers are OUR libs (core/ui/sdk/dal surface) — the
+runtime leniency policy applies to them unconditionally: first-party
+drift is enforced at lint time, never in the user's face.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| specifier | `string` |  |
 
 ### `isSnakeCaseSingular(value): value is SnakeCaseSingular`
 
@@ -5832,12 +6061,6 @@ option can be built before `initDal()` runs.
 
 ### `makeTableAuditPort(repo): AuditPort`
 
-`makeTableAuditPort` — writes audit log rows to `{tableName}_audit` via the
-given repository. This is the service-side counterpart of the BE's
-`EntityAuditPort`, minus the Redis/NATS entity-changed markers (those
-belong to gateway collaboration infra). The audit row write itself is
-always performed.
-
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | repo | `Repository` |  |
@@ -5850,12 +6073,34 @@ Resolve manifest + keyring paths for a service's db-meta dir.
 |-----------|------|-------------|
 | dbMetaDir | `string` |  |
 
+### `matchReasonGraphRow(rows, record): ReasonGraphRow \| null`
+
+First-match row selection: active rows only (soft-deleted rows are inert —
+they never protect nor match), walked in `sort` order, short-circuit at
+the first whose condition matches — a null condition matches everything
+(the catch-all). Returns null when nothing matches (the implicit default).
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| rows | `readonly ReasonGraphRow[]` |  |
+| record | `Record<string, unknown>` |  |
+
 ### `max(a, b): Decimal`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | a | `DecimalInput` |  |
 | b | `DecimalInput` |  |
+
+### `migrateVisibleKeyPrefs(stored): VisibleKeyPrefs`
+
+Migrate a stored prefs blob of any version to the current schema.
+ v3 passes through; v2 (or unversioned) keeps `shown` and drops
+ `hidden` — see the schema note for the pollution contract.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| stored | `{ v: number; shown: string[]; hidden: string[] }` |  |
 
 ### `min(a, b): Decimal`
 
@@ -6226,6 +6471,48 @@ does not include `public` fails `resolveEntitySchema` at boot
 |-----------|------|-------------|
 | ident | `string` |  |
 
+### `reasonGraphTableName(ownerTable, parentFieldSqlName): string`
+
+Deterministic companion table names — the derivation contract the DDL
+ patches, the seeds and the FE/BE enforcement all share.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| ownerTable | `string` |  |
+| parentFieldSqlName | `string` |  |
+
+### `ReasonOf(parentField): PropertyDecorator`
+
+Marks a plain nullable text/varchar column as the REASON of the named
+ parent field — `@ReasonOf("deleted_at")` on `deleted_at_reason`. When the
+ parent field changes, the write path asks WHY through the merged confirm
+ dialog; the column persists the chosen vocabulary row's `label_key`
+ verbatim so the record is self-contained history (the badge translates
+ through i18n, never dependent on the vocabulary row lifecycle).
+
+ The binding carries the full ratified contract: write-once lifecycle,
+ badge rendering, no form widget, hidden-by-default but toggleable list
+ column, the auto-derived graph/vocabulary companion dict entities, and
+ the write-path interception — all derived, never hand-authored.
+
+ Accepted shape (positive form): a physical, business-owned, NULLABLE
+ text/varchar column — not a key, not a ref, not a partition/retention/
+ audit/deletable/synchronizable/clone facet, not sequence-bound — whose
+ parent is a physical column of the same entity. One reason column per
+ parent field. Anything outside that shape is a boot error at declaration
+ or resolution time, never a runtime surprise.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| parentField | `string` |  |
+
+### `reasonVocabularyTableName(ownerTable, parentFieldSqlName): string`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| ownerTable | `string` |  |
+| parentFieldSqlName | `string` |  |
+
 ### `Ref(entity): PropertyDecorator`
 
 Declares a served-meta reference: the column's value is the uid (uuid)
@@ -6430,6 +6717,20 @@ invariant rather than failing closed).
 | preset | `FilterPreset` |  |
 | selected | `string \| undefined` |  |
 
+### `resolveReasonVerdict(matched, activeReasonUuids): ReasonVerdict`
+
+The verdict for a matched row given the ACTIVE vocabulary uuids.
+Anti-deadlock fallback: an ask whose effective option set is empty
+degrades to `none` — unreachable through validated writes (orphan
+protection keeps every wired path fed), but a path restored after its
+reasons were deleted can land here, and the protected operation must
+never deadlock because of it.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| matched | `ReasonGraphRow \| null` |  |
+| activeReasonUuids | `readonly string[]` |  |
+
 ### `resolveSourceSchema(root, path): Record<string, unknown> \| undefined`
 
 Walk `$.a.b[0].c` through a source schema's `properties`/`items`.
@@ -6617,8 +6918,9 @@ Text-searchable columns — the scope selector + default "all fields"
  projections whose served `pg_type` is ILIKE-safe. The UI type is
  presentation, never a statement about the rendered expression's
  searchability — a calc `type:"ref"` identity column displays the
- very name the search matches. Mirrors the wire `search_in`
- allowlist derivation in dal-pg (`deriveListWireSets`).
+ very name the search matches. Machine-syntax formats are not prose —
+ they are excluded regardless of the declared text type. Mirrors the
+ wire `search_in` allowlist derivation in dal-pg (`deriveListWireSets`).
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -6736,9 +7038,12 @@ meta (e.g. sparkline `endpoint: "/actions/job-run-stats"`) resolve to
 
 ### `setCoreLogTransport(t): void`
 
-Install the host transport. Idempotent-by-replacement: the last install
-wins (test harnesses may re-wire; production installs exactly once at
-boot). Pass `null` to restore the default console transport.
+Install the host transport. The first non-null install replays the
+pre-wiring backlog through the host pipeline (in emission order) and then
+switches to passthrough. Idempotent-by-replacement: the last install wins
+(test harnesses may re-wire; production installs exactly once at boot).
+Pass `null` to detach — the backlog is dropped without replay, and later
+emissions fall back to the default console writer once a host was seen.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -7021,6 +7326,20 @@ Verify manifest signature against the keyring (filtered by allowed trust levels)
 | keyring | `TrustedKey[]` |  |
 | allowedTrust | `readonly "release" \| "dev"[]` |  |
 
+### `versionDrift(a, b): VersionDrift`
+
+Semver severity of the distance between two `x.y.z` versions — direction-
+agnostic (a chunk ahead of the host drifts exactly like a host ahead of
+the chunk). The proportional drift policy keys on this: `patch` is noise
+a runtime must tolerate, `minor`/`major` is where internal API shapes
+genuinely change. An unparseable version is conservatively `major` —
+unknown shape, never assumed safe.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| a | `string` |  |
+| b | `string` |  |
+
 ### `walkSchemaProps(schema, prefix): Generator<{ field: string; path: string; prop: Record<string, unknown>; required: boolean }>`
 
 Iterate every property schema a JSON schema declares — nested objects
@@ -7039,6 +7358,15 @@ Iterate every property schema a JSON schema declares — nested objects
 | meta | `T` |  |
 | entityClass | `EntityClass` |  |
 
+### `withReasonCompanions(registry): EntityClass[]`
+
+Registry-level hook: scan every registered entity and append the
+ synthesized companions. Pure — never mutates the input array.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| registry | `readonly EntityClass[]` |  |
+
 ### `writeManifest(manifestPath, manifest): void`
 
 Write manifest (used by compare/sign tooling).
@@ -7047,5 +7375,23 @@ Write manifest (used by compare/sign tooling).
 |-----------|------|-------------|
 | manifestPath | `string` |  |
 | manifest | `PatchManifest` |  |
+
+### `WriteOnce(): PropertyDecorator`
+
+Marks a plain business column as write-once — settable while EMPTY,
+ frozen once set, forever. Lifecycle is the value's own nature: there is
+ no correction path and permission-based edit rights (field security) are
+ a different concept never conflated with it.
+
+ The class owns the lifecycle: the served `write_once` derives from this
+ declaration and hand-authoring it is a construction error. Composition:
+ `immutable` is stricter (frozen after create even when empty) — declaring
+ both is contradictory and rejected at meta construction.
+
+ Accepted shape (positive form): a physical, business-owned column — not
+ a key, not a partition/retention/audit/deletable/synchronizable/clone
+ facet, not sequence-bound (server-owned values have no user write-once
+ lifecycle). On an `@IanaOf` pair the freeze is atomic on the pair: once
+ the instant is first written both columns freeze.
 
 <!-- END -->

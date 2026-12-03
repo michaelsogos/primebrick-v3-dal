@@ -59,6 +59,15 @@ export class AuditLogEntity {
   @Column({ pgType: "text" })
   changed_by!: string;
 
+  /** Frozen write-time snapshot of the actor's display name — the
+   *  privacy-compliant attribution design: erasing a profile removes the
+   *  person, never their operational signature (CGUE C-484/24 + art.
+   *  17(3)(b)(e) GDPR — legal obligation/legal claims yield). NULL on
+   *  legacy rows and orphan actors — the read path falls back to the
+   *  live join / raw value there. */
+  @Column({ pgType: "text", nullable: true })
+  changed_by_name?: string | null;
+
   @Column({ pgType: "integer" })
   version!: number;
 

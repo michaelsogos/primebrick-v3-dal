@@ -109,6 +109,21 @@ export abstract class DomainService<TEntity extends Record<string, unknown>>
     return getRelationFacet(this.cfg.entity);
   }
 
+  /** The entity's persistence table name — the plural snake_case PG
+   *  identifier the `@Entity` decorator declares. The sdk nav derivation
+   *  builds leaf paths/ids from it; derived, never restated in a decl. */
+  get tableName() {
+    return getEntityPersistenceMeta(this.cfg.entity).tableName;
+  }
+
+  /** The `@ReasonOf` companion binding facts when the entity IS a
+   *  synthesized companion — the sdk nav derivation builds the vertical
+   *  settings path `/{ownerTable}/{parentField}/{reasons|reason_graphs}`
+   *  from them (TIC-26); undefined on every non-companion entity. */
+  get reasonCompanionFacet() {
+    return getEntityPersistenceMeta(this.cfg.entity).reasonCompanionOf;
+  }
+
   /** `@AuditTrail()` on the entity class — the entity HAS an audit-trail
    *  table. The router derives `collaboration.enabled` from this; never
    *  restated in the decl. */
@@ -154,6 +169,9 @@ export abstract class DomainService<TEntity extends Record<string, unknown>>
   exists(options?: import("../types/types.js").FindOptions): Promise<boolean> {
     return this.svc.exists(options);
   }
+  checkExists(conditions: import("../query/list-filters.js").ListFilterCondition[]): Promise<boolean> {
+    return this.svc.checkExists(conditions);
+  }
   query<TResult = TEntity>(
     fields?: import("../query/dsl.js").FieldProjector[] | null,
     options?: import("../types/types.js").FindOptions,
@@ -176,11 +194,11 @@ export abstract class DomainService<TEntity extends Record<string, unknown>>
   ): Promise<TEntity> {
     return this.svc.update(uuid, body, tx);
   }
-  delete(uuid: string, version: bigint): Promise<TEntity> {
-    return this.svc.delete(uuid, version);
+  delete(uuid: string, version: bigint, reasons?: Record<string, string>): Promise<TEntity> {
+    return this.svc.delete(uuid, version, reasons);
   }
-  restore(uuid: string, version: bigint): Promise<TEntity> {
-    return this.svc.restore(uuid, version);
+  restore(uuid: string, version: bigint, reasons?: Record<string, string>): Promise<TEntity> {
+    return this.svc.restore(uuid, version, reasons);
   }
   purge(uuid: string, version: bigint): Promise<TEntity> {
     return this.svc.purge(uuid, version);
@@ -188,11 +206,11 @@ export abstract class DomainService<TEntity extends Record<string, unknown>>
   duplicate(uuids: string[]): Promise<DuplicateResult> {
     return this.svc.duplicate(uuids);
   }
-  bulkDelete(items: BulkItem[]): Promise<unknown> {
-    return this.svc.bulkDelete(items);
+  bulkDelete(items: BulkItem[], reasons?: Record<string, string>): Promise<unknown> {
+    return this.svc.bulkDelete(items, reasons);
   }
-  bulkRestore(items: BulkItem[]): Promise<unknown> {
-    return this.svc.bulkRestore(items);
+  bulkRestore(items: BulkItem[], reasons?: Record<string, string>): Promise<unknown> {
+    return this.svc.bulkRestore(items, reasons);
   }
   bulkUpdate(items: BulkUpdateItem[]): Promise<unknown> {
     return this.svc.bulkUpdate(items);
@@ -222,7 +240,7 @@ export abstract class DomainService<TEntity extends Record<string, unknown>>
    *  time crashes the boot). The call itself still resolves lazily. */
   get auditActors() {
     if (!isAuditableEntity(getEntityPersistenceMeta(this.cfg.entity))) return undefined;
-    return () => this.svc.auditActors!();
+    return (q?: { page?: number; page_size?: number; search?: string }) => this.svc.auditActors!(q);
   }
   stream(query: EntityListQuery): AsyncGenerator<TEntity> {
     return this.svc.stream(query);

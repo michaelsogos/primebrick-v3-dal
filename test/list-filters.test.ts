@@ -164,3 +164,51 @@ describe("translateFilterConditions", () => {
     ).toThrow(ValidationError);
   });
 });
+
+describe("translateFilterConditions — null-test wire ops", () => {
+  it('IS NULL compiles to op IS + right null (the downstream null machinery)', () => {
+    const exprs = translateFilterConditions(
+      SimpleTestEntity,
+      [{ field: "description", op: "IS NULL", value: undefined }],
+      { allowedFields: ALLOWED },
+    );
+    const leaves = innerLeaves(exprs);
+    expect(leaves).toHaveLength(1);
+    expect(leaves[0]!.op).toBe("IS");
+    expect(leaves[0]!.right).toBeNull();
+  });
+
+  it('IS NOT NULL compiles to op IS NOT + right null', () => {
+    const exprs = translateFilterConditions(
+      SimpleTestEntity,
+      [{ field: "description", op: "IS NOT NULL", value: undefined }],
+      { allowedFields: ALLOWED },
+    );
+    const leaves = innerLeaves(exprs);
+    expect(leaves[0]!.op).toBe("IS NOT");
+    expect(leaves[0]!.right).toBeNull();
+  });
+
+  it('a stray wire value on a null test is ignored — the operator owns the semantics', () => {
+    const exprs = translateFilterConditions(
+      SimpleTestEntity,
+      [{ field: "description", op: "IS NULL", value: "noise" }],
+      { allowedFields: ALLOWED },
+    );
+    const leaves = innerLeaves(exprs);
+    expect(leaves[0]!.op).toBe("IS");
+    expect(leaves[0]!.right).toBeNull();
+  });
+
+  it('null tests skip typed-value validation entirely (valueless operators)', () => {
+    // description is text — but even on a typed field a null test must never
+    // run assertFilterValueType (there is no value to typecheck).
+    expect(() =>
+      translateFilterConditions(
+        SimpleTestEntity,
+        [{ field: "description", op: "IS NOT NULL", value: undefined }],
+        { allowedFields: ALLOWED },
+      ),
+    ).not.toThrow();
+  });
+});

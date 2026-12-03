@@ -113,6 +113,12 @@ export async function setupTestSchema(): Promise<void> {
   } catch {
     // Column already exists, ignore
   }
+  try {
+    await db.query(`ALTER TABLE dal_test_simple_audit ADD COLUMN IF NOT EXISTS changed_by_name text`);
+    await db.query(`ALTER TABLE dal_test_users_audit ADD COLUMN IF NOT EXISTS changed_by_name text`);
+  } catch {
+    // Column already exists, ignore
+  }
 
   // Test users table (for buildAuditTrailJoins tests)
   await db.query(`
@@ -390,6 +396,25 @@ export async function setupTestSchema(): Promise<void> {
       last_synced_at timestamptz
     );
   `);
+
+  // Write-once freeze probe table (write-once lifecycle enforcement tests)
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS dal_test_write_once (
+      id                   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      uuid                 uuid NOT NULL DEFAULT uuidv7(),
+      label                varchar(255),
+      onboarding_at        timestamptz,
+      onboarding_time_zone varchar(100),
+      created_at           timestamptz NOT NULL DEFAULT now(),
+      created_by           varchar(100),
+      updated_at           timestamptz NOT NULL DEFAULT now(),
+      updated_by           varchar(100),
+      version              integer NOT NULL DEFAULT 1,
+      deleted_at           timestamptz,
+      deleted_by           varchar(100)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS dal_test_write_once_uuid_idx ON dal_test_write_once (uuid);
+  `);
 }
 
 /**
@@ -399,7 +424,7 @@ export async function setupTestSchema(): Promise<void> {
 export async function truncateTestTables(): Promise<void> {
   const db = getTestPool();
   await db.query(`
-    TRUNCATE TABLE dal_test_simple, dal_test_simple_audit, dal_test_users, dal_test_types, test_bench_simple, test_bench_primitives, dal_test_ref_source, dal_test_rel_links, dal_test_seq, sequences, sequence_counters, dal_test_sync_probe RESTART IDENTITY CASCADE;
+    TRUNCATE TABLE dal_test_simple, dal_test_simple_audit, dal_test_users, dal_test_types, test_bench_simple, test_bench_primitives, dal_test_ref_source, dal_test_rel_links, dal_test_seq, sequences, sequence_counters, dal_test_sync_probe, dal_test_write_once RESTART IDENTITY CASCADE;
   `);
 }
 

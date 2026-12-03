@@ -64,26 +64,33 @@ import { isAuditableEntity } from "../repository/repository.js";
 import {
   AuditableFieldType,
   CloneFieldType,
+  Column,
   DeletableFieldType,
+  Entity,
   getEntityPersistenceMeta,
   hasAuditTrail,
   isClonableEntity,
+  Key,
   type EntityClass,
 } from "../meta/entity-decorators.js";
+import { reasonGraphTableName, reasonVocabularyTableName } from "../meta/reason-companions.js";
 import { entityDateToApiIso } from "../meta/column-pg-io.js";
 import {
   translateFilterConditions,
   type ListFilterCondition,
 } from "../query/list-filters.js";
 import type { AuditPort, FindOptions, TimeoutOverrideOptions, WithDeletedRecords } from "../types/types.js";
-import { NotFoundError, PageOutOfRangeError, ValidationError } from "../errors/errors.js";
+import { NotFoundError, PageOutOfRangeError, PageSizeExceededError, ReasonOrphaningError, ValidationError } from "../errors/errors.js";
 import { findAuditPage } from "./audit-query.js";
 import { enrichAuditDeltaRefs } from "./audit-delta-refs.js";
 import {
   extJsonStringify,
   isColumnFilterable,
+  matchReasonGraphRow,
+  resolveReasonVerdict,
   searchableTextColumns,
   TEXTLIKE_PG_TYPES,
+  PAGE_SIZE_MAX,
   type EntityMeta,
   type MetaColumn,
 } from "@primebrick/core";
@@ -289,6 +296,12 @@ export interface EntityService<TEntity> {
   /** `exists` — boolean existence probe (`SELECT EXISTS(SELECT 1 …)`):
    *  the cheap "does it exist" door — no row materialized, no dto. */
   exists(options?: FindOptions): Promise<boolean>;
+  /** `checkExists` — wire-shaped unique probe backing the derived
+   *  `GET check-exists` route: conditions arrive as list filters
+   *  (`{field, op, value}` — already group-validated upstream by the
+   *  SDK route), translate through the SAME list-filter machinery and
+   *  probe `SELECT EXISTS` alive-by-default. Never a count, never a row. */
+  checkExists(conditions: ListFilterCondition[]): Promise<boolean>;
   create(body: Record<string, unknown>, tx?: Repository): Promise<TEntity>;
   update(
     uuid: string,
@@ -298,12 +311,12 @@ export interface EntityService<TEntity> {
     body: Record<string, unknown> & { version?: bigint },
     tx?: Repository,
   ): Promise<TEntity>;
-  delete(uuid: string, version?: bigint): Promise<TEntity>;
-  restore(uuid: string, version?: bigint): Promise<TEntity>;
+  delete(uuid: string, version?: bigint, reasons?: Record<string, string>): Promise<TEntity>;
+  restore(uuid: string, version?: bigint, reasons?: Record<string, string>): Promise<TEntity>;
   purge(uuid: string, version?: bigint): Promise<TEntity>;
   duplicate(uuids: string[]): Promise<DuplicateResult>;
-  bulkDelete(items: BulkItem[]): Promise<unknown>;
-  bulkRestore(items: BulkItem[]): Promise<unknown>;
+  bulkDelete(items: BulkItem[], reasons?: Record<string, string>): Promise<unknown>;
+  bulkRestore(items: BulkItem[], reasons?: Record<string, string>): Promise<unknown>;
   /** Internal bulk ops — NOT wire actions (no route registers on them):
    *  atomic `updateMany`/`hardDeleteMany` for service-internal batch work
    *  (config batch writes, retention purges). The per-entity bulk gating
@@ -334,7 +347,16 @@ export interface EntityService<TEntity> {
    *  PRESENT only when the entity has audit actor columns (`Auditable`
    *  mixin / `auditableType`) — the route registers on this capability,
    *  never on the audit-trail-table flag. */
-  auditActors?(): Promise<{ value: string; label: string }[]>;
+  auditActors?(q?: {
+    page?: number;
+    page_size?: number;
+    search?: string;
+  }): Promise<{
+    items: { value: string; label: string; group: number }[];
+    page: number;
+    page_size: number;
+    total: bigint;
+  }>;
   stream(query: EntityListQuery): AsyncGenerator<TEntity>;
   /** The entity's `dict` facet when the class carries `@Dict` — the
    *  entity-router injects it into served meta (`dict`). */
@@ -358,6 +380,227 @@ export interface EntityService<TEntity> {
  * belong to gateway collaboration infra). The audit row write itself is
  * always performed.
  */
+/** Actor-name resolution for the audit snapshot — one truthful lookup per
+ *  actor per process lifetime: the snapshot freezes the name at write time
+ *  by definition, so a cached resolution is never the wrong value for the
+ *  attribution semantics. uuid-shaped actors resolve via user_profiles;
+ *  fictitious writers (system, migration-*, nats subjects) are
+ *  self-describing — the raw value IS the name; unresolved uuids cache as
+ *  null (the read path falls back there — orphan actors stay orphans). */
+const actorNameCache = new Map<string, string | null>();
+const ACTOR_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function resolveActorName(repo: Repository, actor: string): Promise<string | null> {
+  if (actorNameCache.has(actor)) return actorNameCache.get(actor)!;
+  let name: string | null;
+  if (!ACTOR_UUID_RE.test(actor)) {
+    name = actor;
+  } else {
+    try {
+      const rows = (await repo.findAll(
+        UserProfileRefEntity,
+        [Project.field(field(UserProfileRefEntity, "display_name" as never))],
+        {
+          filters: [Filter.fieldValue(field(UserProfileRefEntity, "uuid" as never), "=", actor)],
+        },
+      )) as unknown as { display_name?: string | null }[];
+      name = rows[0]?.display_name ?? null;
+    } catch {
+      name = null;
+    }
+  }
+  actorNameCache.set(actor, name);
+  return name;
+}
+
+// ─── @ReasonOf mandate evaluation (TIC-22/TIC-23) ─────────────────────────
+//
+// The write path evaluates the DESTINATION STATE of the watched field —
+// never the op type: delete and restore are the same machine. The companion
+// tables are fixed-shape templates read through shared shape classes + the
+// `tableName` override — exactly the audit-table precedent (the factory
+// declares them "unchanged, exactly like the audit-table precedent").
+
+@Entity("reason_vocab_read_shape")
+class ReasonVocabReadShape {
+  @Key({ generated: "manual", defaultSql: "uuidv7()" })
+  @Column({ pgType: "uuid" })
+  uuid!: string;
+
+  @Column({ pgType: "varchar", length: 100 })
+  label_key!: string;
+
+  @Column({ pgType: "timestamptz", nullable: true })
+  deleted_at?: Date | null;
+}
+
+@Entity("reason_graph_read_shape")
+class ReasonGraphReadShape {
+  @Key({ generated: "manual", defaultSql: "uuidv7()" })
+  @Column({ pgType: "uuid" })
+  uuid!: string;
+
+  @Column({ pgType: "int4" })
+  sort!: number;
+
+  @Column({ pgType: "jsonb", nullable: true })
+  condition?: unknown;
+
+  @Column({ pgType: "jsonb" })
+  value!: unknown;
+
+  @Column({ pgType: "timestamptz", nullable: true })
+  deleted_at?: Date | null;
+}
+
+/**
+ * evaluateReasonMandates — the write-path enforcement of `@ReasonOf`
+ * mandates. Runs BEFORE the write inside delete/restore (and their bulk
+ * twins): loads the binding's companion graph + vocabulary, evaluates the
+ * destination state through the shared core engine, and returns the FINAL
+ * reasons map the write must carry — enriched (fixed), validated (ask),
+ * or stripped-clean (none). Throws `ValidationError` on mandated-missing,
+ * foreign, or forbidden reasons: the write never happens.
+ */
+async function evaluateReasonMandates(
+  activeRepo: Repository,
+  entity: EntityClass,
+  destination: "delete" | "restore",
+  reasons: Record<string, string | null> | undefined,
+): Promise<Record<string, string | null> | undefined> {
+  const meta = getEntityPersistenceMeta(entity);
+  const deletedAtCol = Object.values(meta.columns).find(
+    (c) => c.deletableType === DeletableFieldType.DELETED_AT,
+  );
+  if (!deletedAtCol) return reasons;
+  const binding = Object.values(meta.columns).find((c) => c.reasonOf === deletedAtCol.sqlName);
+  if (!binding) return reasons;
+
+  const parentField = deletedAtCol.sqlName;
+  const vocabTable = reasonVocabularyTableName(meta.tableName, parentField);
+  const graphTable = reasonGraphTableName(meta.tableName, parentField);
+
+  const [vocabRows, graphRows] = await Promise.all([
+    activeRepo.findAll(ReasonVocabReadShape, null, { tableName: vocabTable }) as Promise<
+      Array<{ uuid: string; label_key: string }>
+    >,
+    activeRepo.findAll(ReasonGraphReadShape, null, { tableName: graphTable }) as Promise<
+      Array<{ sort: number; condition: never; value: never }>
+    >,
+  ]);
+
+  // The destination is a fact of the FIELD, never of the op name.
+  const record: Record<string, unknown> = {
+    [parentField]: destination === "delete" ? new Date() : null,
+  };
+  const matched = matchReasonGraphRow(graphRows as never, record);
+  const verdict = resolveReasonVerdict(
+    matched as never,
+    vocabRows.map((r) => r.uuid),
+  );
+
+  const out: Record<string, string | null> = { ...(reasons ?? {}) };
+
+  if (verdict.kind === "none") {
+    if (out[parentField] != null) {
+      throw new ValidationError(
+        `${meta.entityClassName}.${parentField}: the destination state of this transition mandates no reason — ` +
+          `a provided reason is refused, never silently dropped`,
+      );
+    }
+  } else if (verdict.kind === "fixed") {
+    const fixedRow = vocabRows.find((r) => r.uuid === (verdict as { reason: string }).reason);
+    if (!fixedRow) {
+      throw new ValidationError(
+        `${meta.entityClassName}.${parentField}: the graph fixes a reason that no longer exists in the active vocabulary — ` +
+          `broken configuration, the write is refused`,
+      );
+    }
+    // Silent enrichment — the fixed reason rides the write regardless of input.
+    out[parentField] = fixedRow.label_key;
+  } else {
+    // ask — mandated: missing or foreign reasons are coded validation errors.
+    const provided = out[parentField];
+    if (provided == null) {
+      throw new ValidationError(
+        `${meta.entityClassName}.${parentField}: a reason is required for this transition — ` +
+          `the graph mandates one of the active vocabulary, never a silent write`,
+      );
+    }
+    const valid = vocabRows.some(
+      (r) => (verdict as { options: readonly string[] }).options.includes(r.uuid) && r.label_key === provided,
+    );
+    if (!valid) {
+      throw new ValidationError(
+        `${meta.entityClassName}.${parentField}: reason "${provided}" is outside the matched active vocabulary — ` +
+          `foreign reasons are rejected, the write never lands`,
+      );
+    }
+  }
+  return out;
+}
+
+/**
+ * evaluateReasonAntiOrphan — the write-path orphaning-prevention of
+ * `@ReasonOf` vocabularies (TIC-18 refined semantics, TIC-24 first-class
+ * placement). Runs BEFORE any delete/purge of rows of a vocabulary
+ * companion: for every ACTIVE graph path of the binding, computes the
+ * residual active set the write would leave behind — a path falling from
+ * non-empty to zero active reasons blocks the write with a coded error,
+ * atomically. Legitimate deletions pass through: subset members with
+ * surviving active siblings, partial vocabulary pruning, rows referenced
+ * only by inactive paths. Unknown value kinds are configuration drift —
+ * they neither protect nor block (user responsibility, D7).
+ */
+async function evaluateReasonAntiOrphan(
+  activeRepo: Repository,
+  entity: EntityClass,
+  departingUuids: readonly string[],
+): Promise<void> {
+  const meta = getEntityPersistenceMeta(entity);
+  const binding = meta.reasonVocabularyOf;
+  if (!binding || departingUuids.length === 0) return;
+
+  const vocabTable = reasonVocabularyTableName(binding.ownerTable, binding.parentField);
+  const graphTable = reasonGraphTableName(binding.ownerTable, binding.parentField);
+  const [vocabRows, graphRows] = await Promise.all([
+    activeRepo.findAll(ReasonVocabReadShape, null, { tableName: vocabTable }) as Promise<Array<{ uuid: string }>>,
+    activeRepo.findAll(ReasonGraphReadShape, null, { tableName: graphTable }) as Promise<Array<{ value: unknown }>>,
+  ]);
+
+  // Reads are active-only by construction (deleted_at auto-exclusion). The
+  // residual set is what survives of THAT set — rows already inactive never
+  // mattered, so purge-inactive and double-delete cases fall out naturally.
+  const activeBefore = new Set(vocabRows.map((r) => r.uuid));
+  const departing = new Set(departingUuids);
+  const residual = new Set([...activeBefore].filter((u) => !departing.has(u)));
+
+  const orphans = (before: number, after: number): boolean => before > 0 && after === 0;
+
+  for (const row of graphRows) {
+    const value = row.value as { kind?: unknown; reason?: unknown; reasons?: unknown } | null;
+    if (!value || typeof value !== "object") continue;
+    let orphaned = false;
+    if (value.kind === "fixed" && typeof value.reason === "string") {
+      orphaned = orphans(activeBefore.has(value.reason) ? 1 : 0, residual.has(value.reason) ? 1 : 0);
+    } else if (value.kind === "subset" && Array.isArray(value.reasons)) {
+      const members = value.reasons.filter((u): u is string => typeof u === "string");
+      orphaned = orphans(
+        members.filter((u) => activeBefore.has(u)).length,
+        members.filter((u) => residual.has(u)).length,
+      );
+    } else if (value.kind === "all") {
+      orphaned = orphans(activeBefore.size, residual.size);
+    }
+    if (orphaned) {
+      throw new ReasonOrphaningError(
+        `${meta.tableName}: the deletion would orphan an active reason-graph path — ` +
+          `the batch removes the last active reason the path can answer with. ` +
+          `Remove the path first, or keep one active reason: the write is refused, nothing was deleted`,
+      );
+    }
+  }
+}
+
 export function makeTableAuditPort(repo: Repository): AuditPort {
   return {
     async writeAudit(params) {
@@ -372,6 +615,10 @@ export function makeTableAuditPort(repo: Repository): AuditPort {
           action: params.action,
           changed_at: params.changedAt,
           changed_by: params.changedBy,
+          // Frozen write-time attribution snapshot — survives profile
+          // erasure by design (see AuditLogEntity.changed_by_name). NULL
+          // for orphan uuids — the read path falls back there.
+          changed_by_name: await resolveActorName(repo, params.changedBy),
           version: params.version,
           delta: params.delta,
         },
@@ -867,11 +1114,10 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
   /** Hard ceiling on paged reads — one page of 1000 rows is a resource
    *  attack, not a list request. The FE never asks above 100; the wire
    *  tolerates up to 250 and rejects beyond with a 400. */
-  const PAGE_SIZE_MAX = 250;
   function coercePageSize(v: unknown, name: string, fallback: number): number {
     const n = coercePositiveInt(v, name, fallback);
     if (n > PAGE_SIZE_MAX) {
-      throw new ValidationError(`Invalid ${name} "${String(v)}" — maximum is ${PAGE_SIZE_MAX}`);
+      throw new PageSizeExceededError(`Invalid ${name} "${String(v)}" — maximum is ${PAGE_SIZE_MAX}`);
     }
     return n;
   }
@@ -987,6 +1233,20 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       return repo.exists(cfg.entity, options ?? {});
     },
 
+    async checkExists(conditions) {
+      const exprs = translateFilterConditions(cfg.entity, conditions, {
+        allowedFields: new Set(
+          Object.values(getEntityPersistenceMeta(cfg.entity).columns).map((c) => c.propertyKey),
+        ),
+      });
+      if (!exprs) {
+        throw new ValidationError(
+          "checkExists requires at least one filter condition — the upstream route validates group membership",
+        );
+      }
+      return repo.exists(cfg.entity, { filters: exprs });
+    },
+
     async create(body, tx) {
       const resolvedActor = actor();
       const prepared = (await cfg.hooks?.beforeCreate?.(body, { actor: resolvedActor })) ?? body;
@@ -1026,26 +1286,31 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       return dto;
     },
 
-    async delete(uuid, version) {
+    async delete(uuid, version, reasons) {
+      await evaluateReasonAntiOrphan(repo, cfg.entity, [uuid]);
+      const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "delete", reasons);
       const row = await (repo as any).delete(cfg.entity, { uuid, version } as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
         returning: projectAllExceptSurrogateId(cfg.entity) as never,
+        reasons: finalReasons,
       });
       const dto = toDto(row) as unknown as TEntity;
       await fireAfterWrite("delete", dto);
       return dto;
     },
 
-    async restore(uuid, version) {
+    async restore(uuid, version, reasons) {
+      const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "restore", reasons);
       const row = await (repo as any).restore(cfg.entity, { uuid, version } as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
         returning: projectAllExceptSurrogateId(cfg.entity) as never,
+        reasons: finalReasons,
       });
       const dto = toDto(row) as unknown as TEntity;
       await fireAfterWrite("restore", dto);
@@ -1053,6 +1318,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async purge(uuid, version) {
+      await evaluateReasonAntiOrphan(repo, cfg.entity, [uuid]);
       const row = await (repo as any).hardDelete(cfg.entity, { uuid, version } as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
@@ -1093,21 +1359,26 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       return { uuids: results, errors };
     },
 
-    async bulkDelete(items) {
+    async bulkDelete(items, reasons) {
+      await evaluateReasonAntiOrphan(repo, cfg.entity, items.map((i) => i.uuid));
+      const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "delete", reasons);
       return (repo as any).deleteMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
+        reasons: finalReasons,
       });
     },
 
-    async bulkRestore(items) {
+    async bulkRestore(items, reasons) {
+      const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "restore", reasons);
       return (repo as any).restoreMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
+        reasons: finalReasons,
       });
     },
 
@@ -1121,6 +1392,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async bulkPurge(items) {
+      await evaluateReasonAntiOrphan(repo, cfg.entity, items.map((i) => i.uuid));
       return (repo as any).hardDeleteMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
@@ -1163,7 +1435,10 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         ...r,
         data: r.data.map((row, i) => ({
           ...row,
-          changed_by_name: row.changed_by_display_name ?? null,
+          // The frozen write-time snapshot is the attribution of record — the live
+          // join is the fallback for legacy rows written before the snapshot existed
+          // (and for nothing else: a live resolution must never rewrite history).
+          changed_by_name: row.changed_by_name ?? row.changed_by_display_name ?? null,
           delta: enrichedDeltas[i] ?? row.delta,
         })),
       };
@@ -1175,8 +1450,11 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     // `auditableType` column to DISTINCT over).
     ...(auditable
       ? {
-          async auditActors() {
-            return repo.distinctAuditActors(cfg.entity);
+          async auditActors(q?: { page?: number; page_size?: number; search?: string }) {
+            const page = Math.max(1, q?.page ?? 1);
+            const page_size = coercePageSize(q?.page_size, "page_size", 100);
+            const res = await repo.distinctAuditActors(cfg.entity, { ...q, page, page_size });
+            return { items: res.items, page, page_size, total: res.total };
           },
         }
       : {}),

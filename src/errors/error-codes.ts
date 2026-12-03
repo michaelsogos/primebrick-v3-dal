@@ -82,6 +82,30 @@ export const DalErrorCodes = {
    * conflicting row's uuid and its stored end columns. HTTP 409.
    */
   ERR11: "ERR11",
+  /**
+   * Write-once freeze violation in a bulk write — the uniform `set` touches
+   * a write-once column that already holds a value on at least one target
+   * row. Raised by the `updateMany` freeze-diagnose CTE via `pg_raise`
+   * BEFORE any write: the batch is all-or-nothing, so even one frozen slot
+   * rejects everything — a silent partial would be drift between rows.
+   * The error `detail` carries the offending rows (≤10) with their match
+   * identity and frozen columns. HTTP 400 — same validation semantics as
+   * the single-row freeze (ValidationError).
+   */
+  ERR12: "ERR12",
+  /** Page-size ceiling exceeded — any paged read asked beyond `PAGE_SIZE_MAX` (250). Fail-closed rejection, never a silent clamp. TS-originated `PageSizeExceededError`. HTTP 422. */
+  ERR13: "ERR13",
+  /**
+   * Reason-vocabulary orphaning refused — the delete/purge batch on a
+   * `@ReasonOf` vocabulary would leave an ACTIVE reason-graph path with
+   * zero active reasons to answer with (residual-active-set rule). Raised
+   * TS-side BEFORE any write: the batch is atomic, zero rows land — the
+   * caller must remove the path first or keep one active reason.
+   * TS-originated `ReasonOrphaningError`. HTTP 400 — same validation
+   * semantics as the write-once freeze (ERR12): refused for state, never
+   * a silent partial.
+   */
+  ERR14: "ERR14",
 } as const;
 
 export type DalErrorCode = (typeof DalErrorCodes)[keyof typeof DalErrorCodes];

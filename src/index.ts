@@ -30,6 +30,12 @@ export {
   type SchemaDomain,
 } from "./meta/schema-domain.js";
 export { assertEntitySchemaDomain } from "./meta/schema-domain-assert.js";
+export {
+  deriveReasonCompanionEntities,
+  withReasonCompanions,
+  reasonGraphTableName,
+  reasonVocabularyTableName,
+} from "./meta/reason-companions.js";
 
 // Entity decorators + metadata
 export {
@@ -46,6 +52,9 @@ export {
   CloneField,
   Ref,
   SequenceField,
+  IanaOf,
+  ReasonOf,
+  WriteOnce,
   sequenceBoundUuid,
   AuditTrail,
   AuditTrailEntity,
@@ -197,6 +206,7 @@ export {
   DeletedRecordConflictError,
   PageOutOfRangeError,
   BulkTimeoutError,
+  ReasonOrphaningError,
 } from "./errors/errors.js";
 
 // Error codes (optimistic concurrency control)
