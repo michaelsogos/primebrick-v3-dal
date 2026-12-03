@@ -149,6 +149,10 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       // prefill). An AUTHORED `default` is the legal override channel —
       // the derived value never stomps it.
       ...(col.default === undefined && derivedDefault !== undefined ? { default: derivedDefault } : {}),
+      // Physical defaultSql → the DB completes an omitted write —
+      // completion-capable by construction, exempt from create-required
+      // (checkEntityFields). DEFAULT NULL is the absence of a default.
+      ...(phys.defaultSql !== undefined && !/^s*nulls*$/i.test(phys.defaultSql) ? { db_default: true } : {}),
       ...(phys.length !== undefined ? { max_length: phys.length } : {}),
       pg_type: phys.inferredPgType,
       // Identity-generated @Key → server-managed on write: exempt from
