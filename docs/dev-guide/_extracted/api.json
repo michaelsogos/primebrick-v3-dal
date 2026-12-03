@@ -153498,7 +153498,7 @@
 		}
 	],
 	"packageName": "@primebrick/dal-pg",
-	"packageVersion": "3.6.6",
+	"packageVersion": "3.6.7",
 	"symbolIdMap": {
 		"0": {
 			"packageName": "@primebrick/dal-pg",
