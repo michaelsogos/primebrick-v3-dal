@@ -326,6 +326,54 @@ import { DeletableField, DeletableFieldType } from "@primebrick/dal-pg";
 `DeletableFieldType` enum values: `DELETED_AT` (`"DELETED_AT"`), `DELETED_BY`
 (`"DELETED_BY"`).
 
+### `@ReasonOf(field)` — reason capture on a watched transition
+
+Binds a reason-capture column to a watched transition field — the canonical
+case is `deleted_at`: deleting (or restoring) a row becomes a governed
+transition that may require the caller to say **why**.
+
+```typescript
+import { ReasonOf } from "@primebrick/dal-pg";
+
+@ReasonOf("deleted_at")
+@Column({ length: 200, nullable: true })
+deleted_at_reason?: string;
+```
+
+The column is always authored explicitly (the doctrine above — enrichment
+never materializes columns). What the binding derives at the meta and
+enforcement layer:
+
+- **companion dict entities** — a vocabulary table (`{table}_{field}_reasons`,
+  rows of translated `label_key`s) and a graph table (which destination state
+  requires which verdict), both synthesized by the registry scan and seeded
+  by the owning service's DDL patches
+- **column meta** — write-once, badge-rendered, hidden-by-default in list
+  columns, excluded from create/edit forms. The stored value is the verbatim
+  `label_key`; translation happens at render time
+- **write-path enforcement** — `delete`/`restore`/`deleteMany`/`restoreMany`
+  evaluate the graph against the transition destination and return a coded
+  error with zero writes when a required reason is missing or foreign.
+  Verdicts: `none` (no reason needed — e.g. restoring while the NULL
+  destination has no configured graph path), `fixed` (server enriches
+  silently), `ask` (a valid `label_key` from the active vocabulary is
+  mandatory)
+
+**Wire contract** — the reason rides the same write envelope, keyed by the
+watched source field (never the derived column name):
+
+```
+DELETE /api/v1/entities/customer/{uuid}?version=3&reasons[deleted_at]=crm.reasons.duplicate
+```
+
+Bulk ops carry one scalar reason per batch. `purge` is immune by
+construction — it is the administrative cleanup path, not a business
+transition.
+
+**Orphaning protection** — deleting every active row of the reason
+vocabulary itself is a coded error with zero writes; deleting a subset with
+active siblings surviving is legitimate.
+
 ### `@SynchronizableField(type)` — external sync tracking
 
 Marks a column as the `last_synced_at` field. Used by integrations that sync
