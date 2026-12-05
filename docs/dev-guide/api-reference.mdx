@@ -1874,6 +1874,13 @@ Collaboration fragment injected by `assembleMeta` at serve time.
 | enabled | `boolean` |  |
 | expose_editing_value | `boolean` |  |
 
+### `CoreConsoleIdentity`
+
+| Field | Type | Description |
+|-------|------|-------------|
+| service | `string` |  |
+| version | `string` |  |
+
 ### `CoreLogEntry`
 
 | Field | Type | Description |
@@ -2101,6 +2108,12 @@ OPTIONAL here: `assembleMeta` materializes it as
 `"${" + display_field + "}"` when absent — it is always present in the
 served response. Used automatically for edit-page titles; reusable for
 comboboxes, lists, chips. |
+| navigation | `{ group_path: string[] }` | Optional nav placement metadata for the recursive derived tree
+(2026-12 contract wave, parent B1): declares WHERE the entity's leaf
+lands inside the owning module's nav. Absent → derivation applies the
+standard rules (dicts under `settings/enumerators`, operational
+entities under `default_operational_group` or the reserved
+`operational_area` fallback). |
 | actions_overrides | `ActionsOverrides` | Per-op enable overrides — may ONLY toggle `enabled` on route-backed
  ops; a missing route already produces `enabled: false`. |
 | create | `{ surface: "form" \| "sheet" }` | Create surface declaration — HOW `create.single` is exercised.
@@ -2615,6 +2628,23 @@ Per-operation timeout override for dedicated-client work
 | timeoutMs | `number` | Override statement_timeout (ms). Transaction-scoped for `transaction`
  (SET LOCAL, auto-resets at COMMIT/ROLLBACK); connection-scoped with
  session-default restore for `partitionMaintenance`. |
+
+### `UpsertNavLeafOpts`
+
+| Field | Type | Description |
+|-------|------|-------------|
+| group_path | `readonly string[]` | Fallback placement: snake_case group ids root-first, relative to the
+ tree root. Used ONLY when the leaf's href is not already in the tree —
+ authored placement always wins over derivation placement. |
+| makeGroup | `(id: string, path: readonly string[]) => ModuleNavGroup` | Factory materializing a missing virtual group — receives the group id
+ and the root-first path slice up to and including it. Required whenever
+ a path segment is missing: core cannot invent label conventions, the
+ caller owns them. |
+| merge | `(existing: ModuleNavLink, incoming: ModuleNavLink) => ModuleNavLink` | Merge applied when the href already exists anywhere in the tree —
+ receives (existing, incoming) and returns the surviving leaf, placed
+ exactly where the existing one was. Without it the incoming leaf
+ replaces the existing one in place. The cosmetic-field policy is the
+ caller's vertical concern and never hardcoded here. |
 
 ### `VisibleKeyPrefs`
 
@@ -3279,6 +3309,17 @@ entries. `remote` is assigned by the host loader after the chunk
 resolves; `mfaStepUp`/`openSheet`/`hostApi` are built-ins the host
 always provides (a caller may override them in tests).
 
+### `ModuleNavContribution`
+
+The serializable RELATIVE builtin contribution shape — core-owned so the
+DAL→SDK nav seam shares the contract without sharing persistence entities
+and without a DAL↔SDK dependency. A builtin provider (e.g. dal-pg
+sequences) emits these; the SDK's derivation merges them into the module's
+recursive tree at `group_path` (snake_case group ids relative to the
+owner module's own tree, root-first — `["settings"]` pins the leaf
+directly under the settings group). Immutable wire values: `group_path`
+is readonly by construction.
+
 ### `ModuleNavDeclaration`
 
 A module's self-described navigation declaration — the payload a service
@@ -3292,22 +3333,32 @@ that ships it, never declared inside a host module's registry.
 a page under a shared prefix like `/system/jobs` resolves to the owning
 module, not to the module owning the broader `/system` prefix).
 
+### `ModuleNavGroup`
+
+A virtual sidebar GROUP — the container node of the recursive nav tree
+(2026-12 contract wave, parent B1). Groups are STRUCTURE, never pages:
+they never carry `href`, `default`, `sidebar`, or access semantics — a
+group has no route, no visibility gate of its own, and no default
+navigation target. Only groups nest: `children` is a forest of
+ModuleNavNode at any depth. Group ids are snake_case and scoped
+to the owning module's tree.
+
 ### `ModuleNavLink`
 
-One sidebar navigation link contributed by a module. `children` is the
-collapsible-group mechanism (the shell renders children under the parent).
+One sidebar navigation LEAF contributed by a module — the only nav node
+that is navigable: `href` is required. Nesting through a leaf is retired
+(2026-12 contract wave): only ModuleNavGroup nests — grouping is a
+structural concern, never a property of a navigable page. `kind` is the
+optional discriminant of the ModuleNavNode union: absent means
+leaf (backward compatible with pre-recursive declarations), `"group"`
+marks a virtual container.
 
-### `ModuleNavSibling`
+### `ModuleNavNode`
 
-A sidebar-sibling declaration — lifts a SECOND module node next to the
-owning module under the same launcher root (e.g. CRM's "Impostazioni"
-node sibling of the CRM module). The owning service declares it inside
-`endpoints.nav.siblings`; discovery emits it as an extra module entry
-(`id: "<code>-<id>"`, `part_of` inherited) whose `route_prefixes` MUST
-nest strictly under one of the owner's — longest-prefix ownership then
-resolves the sibling's pages to the sibling node, never the parent.
-The access namespace derives as `<moduleNs>.<id>` (e.g.
-`access.crm.settings`) — leaf keys keep the standard route-derived form.
+The closed nav-node union — a module's `nav` is a forest of these.
+Discriminate on `kind`: `"group"` (required on groups) vs absent/`"leaf"`.
+
+**Type:** `ModuleNavLink \| ModuleNavGroup`
 
 ### `ModuleNotifyInput`
 
@@ -4385,6 +4436,17 @@ Ordered strict → loose; documented for consumers of `diff-entities-vs-database
 
 **Type:** `readonly string[]`
 
+### `RESERVED_NAV_GROUP_IDS`
+
+Reserved structural group ids — scoped inside every module tree. A module
+never authors a group with these ids as ordinary operational containers:
+`settings` and `enumerators` are materialized by the recursive derivation,
+`operational_area` is the fallback container for unassigned operational
+leaves when the module declares no `default_operational_group`.
+Frozen — structural vocabulary is immutable by construction.
+
+**Type:** `readonly ["settings", "enumerators", "operational_area"]`
+
 ### `REVIVE_AT_RE`
 
 **Type:** `RegExp`
@@ -4497,6 +4559,24 @@ Adding a language = add the tag here + seed translations + bump the
 CHECK constraints — a deliberate release-scoped change, never data.
 
 **Type:** `readonly ["en-GB", "en-US", "it-IT", "fr-FR", "es-ES", "de-DE", "pt-PT"]`
+
+### `SYSTEM_ROOT`
+
+The platform-root vocabulary core owns — the structural constants the
+recursive nav projection is built around. `global_settings` is NOT a
+service-module group id and may never appear inside service declarations:
+it exists only in the root projection of the BE-owned reserved settings
+module.
+
+**Type:** `"system"`
+
+### `SYSTEM_SETTINGS_GROUP_ID`
+
+**Type:** `"global_settings"`
+
+### `SYSTEM_SETTINGS_GROUP_LABEL_KEY`
+
+**Type:** `"app.nav.global_settings"`
 
 ### `TEN`
 
@@ -5141,6 +5221,18 @@ PostgreSQL parameter form — plain canonical decimal string, no `d` suffix.
 |-----------|------|-------------|
 | d | `DecimalInput` |  |
 
+### `defaultNavLeaf(nodes): ModuleNavLink \| undefined`
+
+The go-to target of a tree scope: the leaf carrying `default:true`
+ (depth-first) when present, otherwise the first leaf in tree order.
+ Operates on the tree AS ORDERED BY THE CALLER — resolution after ordering
+ composes as `defaultNavLeaf(sortNavNodes(tree, labelOf))`. Access-filtered
+ input yields the first visible leaf by construction.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| nodes | `readonly ModuleNavNode[]` |  |
+
 ### `defaultRouteIcon(kind): string`
 
 The resolved default icon for `kind` — `file-box` outside the map.
@@ -5451,6 +5543,26 @@ nearest `tsconfig.json` so path aliases resolve correctly.
 | entity | `EntityClass` |  |
 | key | `K` |  |
 
+### `filterNavTree(nodes, isLeafVisible): { visible: ModuleNavNode[]; hidden: ModuleNavNode[] }`
+
+Filter the tree by leaf visibility into TWO parallel forests (parent B4):
+
+ - `visible` — leaves passing the predicate in place; a group shell
+   survives exactly while at least one visible descendant survives;
+ - `hidden` — denied leaves reconstructed at their REAL nested position,
+   each carrying the minimum ancestor group shells needed to rebuild its
+   path. The reveal-mode merge never flattens hierarchy away.
+
+ A group with both visible and hidden descendants appears in BOTH forests
+ as a shell, each holding only that forest's surviving children. Order is
+ preserved. Group identity (id/label_key/icon/order) is carried verbatim —
+ shells never gain href/access semantics because groups never had any.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| nodes | `readonly ModuleNavNode[]` |  |
+| isLeafVisible | `(leaf: ModuleNavLink) => boolean` |  |
+
 ### `findAuditPage(repo, opts): Promise<AuditPageResult>`
 
 Page through an entity audit table, newest first.
@@ -5476,6 +5588,28 @@ Uses ordinal indexing to avoid scanning all DB-only columns for every entity-onl
 | databaseOnly | `string[]` |  |
 | entityColumns | `Record<string, SchemaColumnMeta>` |  |
 | databaseColumns | `Record<string, SchemaColumnMeta>` |  |
+
+### `findNavLeafByHref(nodes, href): { leaf: ModuleNavLink; ancestors: ModuleNavGroup[] } \| undefined`
+
+Find a leaf by href anywhere in the recursive tree — depth-first, first
+ match wins. Returns the leaf and its ancestor group chain root-first:
+ the pairing the breadcrumb path resolution, favorites source-path
+ synthesis and the derivation cosmetic merge all need.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| nodes | `readonly ModuleNavNode[]` |  |
+| href | `string` |  |
+
+### `flattenNavLeaves(nodes): ModuleNavLink[]`
+
+Every nav leaf in depth-first tree order — groups contribute structure,
+ never leaves. Route/access/census logic consumes leaves only, so this is
+ THE canonical flattening: a group must never leak into leaf consumers.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| nodes | `readonly ModuleNavNode[]` |  |
 
 ### `floor(d): Decimal`
 
@@ -5837,6 +5971,23 @@ NOT Dates — by contract.
 |-----------|------|-------------|
 | h | `ColumnPgPersistenceHints` |  |
 
+### `isNavGroup(node): node is ModuleNavGroup`
+
+Discrimination is the `kind` field, never children sniffing:
+ `"group"` is required on groups; leaves carry absent or `"leaf"`.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| node | `ModuleNavNode` |  |
+
+### `isNavLeaf(node): node is ModuleNavLink`
+
+A leaf is any node that is not a group — absent kind or explicit `"leaf"`.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| node | `ModuleNavNode` |  |
+
 ### `IsNotColumn(): PropertyDecorator`
 
 Excludes the property from meta schema / migration and from future DAL queries.
@@ -6079,6 +6230,17 @@ Resolve manifest + keyring paths for a service's db-meta dir.
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | dbMetaDir | `string` |  |
+
+### `mapNavTree(nodes, fn): ModuleNavNode[]`
+
+Structure-preserving recursive map. Group children are mapped FIRST and
+ the mapper sees the group with already-mapped children — the mapper never
+ recurses itself. Input tree is never mutated.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| nodes | `readonly ModuleNavNode[]` |  |
+| fn | `(node: ModuleNavNode) => ModuleNavNode` |  |
 
 ### `matchReasonGraphRow(rows, record): ReasonGraphRow \| null`
 
@@ -7083,6 +7245,33 @@ Sign a manifest body (entries already updated) with a PEM/DER private key.
 |-----------|------|-------------|
 | s | `string` |  |
 
+### `sortNavNodes(nodes, labelOf): ModuleNavNode[]`
+
+The recursive render-ordering contract (user-ratified 2026-11-27, extended
+ node-aware in the 2026-12 contract wave):
+
+ 1. pinned nodes occupy their 1-based `order` position — clamped to the
+    array length, colliding pins shifting forward, ties broken
+    alphabetically; every unpinned node fills the remaining slots
+    alphabetically by translated label (`labelOf` is injected — the wire
+    payload stays language-neutral);
+ 2. CREATE PAIRING: a popover-only leaf (`sidebar:false`) whose href is
+    exactly `<listHref>/create` with the list leaf in the same scope sits
+    immediately BEFORE its list leaf; the pair keeps the list leaf's
+    sorted position. Orphaned popover-only leaves (no list sibling in
+    scope) append last — visibility beats hiding;
+ 3. SETTINGS CLAMP: nodes with the reserved `settings` id are structurally
+    clamped last in their scope (parent A4) — never label-dependent, so
+    a translation can never float settings above operational groups;
+ 4. groups recurse under the same rule at every depth.
+
+ The input tree is never mutated; ordering is a pure re-arrangement.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| nodes | `readonly ModuleNavNode[]` |  |
+| labelOf | `(labelKey: string) => string` |  |
+
 ### `specifierTopPackage(specifier): string`
 
 Top-level npm package of a specifier ('svelte/internal/client' → 'svelte').
@@ -7281,6 +7470,30 @@ Class-level unique-index declaration — see UniqueIndexSpec.
 |-----------|------|-------------|
 | spec | `UniqueIndexSpec` |  |
 
+### `upsertNavLeaf(nodes, leaf, opts): ModuleNavNode[]`
+
+Insert-or-merge a leaf into the recursive tree — THE merge algebra of the
+ derivation (parent B3):
+
+ 1. the leaf's href already exists ANYWHERE in the tree → the leaf merges
+    IN PLACE through `merge` (or is replaced), preserving the authored
+    placement — a derived leaf NEVER duplicates because an authored
+    override exists and never pulls the leaf back to the fallback path;
+ 2. otherwise the leaf inserts into the group at `group_path` (empty =
+    root), materializing missing virtual groups deterministically through
+    `makeGroup` — appended in insertion order, since final ordering is
+    the render-time `sortNavNodes` composition;
+ 3. a path segment colliding with a LEAF id is a structural conflict and
+    throws — a leaf can never become a container.
+
+ Pure: the input tree is never mutated.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| nodes | `readonly ModuleNavNode[]` |  |
+| leaf | `ModuleNavLink` |  |
+| opts | `UpsertNavLeafOpts` |  |
+
 ### `usedSequenceTokens(source): Set<string>`
 
 Best-effort scan of the pattern source for already-consumed slots —
@@ -7357,6 +7570,18 @@ Iterate every property schema a JSON schema declares — nested objects
 |-----------|------|-------------|
 | schema | `Record<string, unknown>` |  |
 | prefix | `string` |  |
+
+### `wireCoreConsoleTransport(identity): void`
+
+Wire the core transport to the environment's own console floor — the ONE
+legitimate console writer, owned here where the floor already lives. Host
+runtimes without their own pipeline yet (browser apps pre-OTel, playwright
+harnesses, thin CLIs) call this once at boot; emissions then surface with
+core formatting instead of vanishing into the pre-wire buffer.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| identity | `CoreConsoleIdentity` |  |
 
 ### `withColumnConstraints(meta, entityClass): T`
 
