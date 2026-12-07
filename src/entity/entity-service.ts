@@ -1362,43 +1362,62 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     async bulkDelete(items, reasons) {
       await evaluateReasonAntiOrphan(repo, cfg.entity, items.map((i) => i.uuid));
       const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "delete", reasons);
-      return (repo as any).deleteMany(cfg.entity, items as never, {
+      const result = await (repo as any).deleteMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
         reasons: finalReasons,
       });
+      // Bulk ops are atomic — a resolved call means EVERY item landed, so
+      // the per-item input identity is an honest afterWrite payload (the
+      // repo returns only {received, affected}, never the rows).
+      for (const item of items) {
+        await fireAfterWrite("delete", { ...item } as unknown as TEntity);
+      }
+      return result;
     },
 
     async bulkRestore(items, reasons) {
       const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "restore", reasons);
-      return (repo as any).restoreMany(cfg.entity, items as never, {
+      const result = await (repo as any).restoreMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
         reasons: finalReasons,
       });
+      for (const item of items) {
+        await fireAfterWrite("restore", { ...item } as unknown as TEntity);
+      }
+      return result;
     },
 
     async bulkUpdate(items) {
-      return (repo as any).updateMany(cfg.entity, items as never, {
+      const result = await (repo as any).updateMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
       });
+      for (const item of items) {
+        await fireAfterWrite("update", { ...item } as unknown as TEntity);
+      }
+      return result;
     },
 
     async bulkPurge(items) {
       await evaluateReasonAntiOrphan(repo, cfg.entity, items.map((i) => i.uuid));
-      return (repo as any).hardDeleteMany(cfg.entity, items as never, {
+      const result = await (repo as any).hardDeleteMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
       });
+      for (const item of items) {
+        await fireAfterWrite("purge", { ...item } as unknown as TEntity);
+      }
+      return result;
     },
 
     transaction(fn, options) {
