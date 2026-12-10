@@ -42,6 +42,27 @@ export function ensureTypeParsers(): void {
   // UTC+ zones. Calendar dates are strings (`ISODate`), not `Date`.
   pg.types.setTypeParser(pg.types.builtins.DATE, (val: string) => val);
 
+  // Array OIDs are not exposed in `pg.types.builtins`. pg-types ships
+  // hardcoded lossy parsers for both: int8[] elements as strings and
+  // numeric[] elements as floats. Re-register them element-wise with the
+  // same lossless contract as the scalar types. NULL elements are preserved
+  // by postgres-array (the transform is not invoked for SQL NULL).
+  const arrayParser = (pg.types as unknown as {
+    arrayParser: {
+      create(source: string, transform: (entry: string) => unknown): { parse(): unknown[] };
+    };
+  }).arrayParser;
+  const setArrayTypeParser = pg.types.setTypeParser as unknown as (
+    oid: number,
+    parseFn: (val: string) => unknown,
+  ) => void;
+  setArrayTypeParser(1016, (val: string) =>
+    arrayParser.create(val, (entry) => BigInt(entry)).parse(),
+  );
+  setArrayTypeParser(1231, (val: string) =>
+    arrayParser.create(val, (entry) => entry).parse(),
+  );
+
   typeParsersRegistered = true;
 }
 

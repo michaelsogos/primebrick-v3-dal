@@ -78,6 +78,37 @@ function isDecimalColumn(h: ColumnPgPersistenceHints): boolean {
   return h.jsType === "decimal" || /^(numeric|decimal)\b/.test(effectivePgStorageType(h));
 }
 
+/** Element type for one-dimensional PG array storage, aliases folded. */
+function arrayElementStorageType(h: ColumnPgPersistenceHints): string | null {
+  const stor = effectivePgStorageType(h);
+  if (!stor.endsWith("[]")) return null;
+  const el = stor.slice(0, -2).trim();
+  if (el === "bigint" || el === "int8") return "int8";
+  if (el === "decimal" || el === "numeric") return "numeric";
+  return el;
+}
+
+function isBigintArrayColumn(h: ColumnPgPersistenceHints): boolean {
+  return arrayElementStorageType(h) === "int8";
+}
+
+function isDecimalArrayColumn(h: ColumnPgPersistenceHints): boolean {
+  return arrayElementStorageType(h) === "numeric";
+}
+
+function decimalArrayElement(value: unknown): unknown {
+  if (value === null || value === undefined || value instanceof Decimal) return value;
+  if (typeof value === "string") return dec(value.replace(/d$/, ""));
+  if (typeof value === "number" || typeof value === "bigint") return dec(value);
+  return value;
+}
+
+function bigintArrayElement(value: unknown): unknown {
+  if (value === null || value === undefined || typeof value === "bigint") return value;
+  if (typeof value === "number" || typeof value === "string") return BigInt(value);
+  return value;
+}
+
 /** Column carries a `Vector` value (pgvector `vector(N)` storage). */
 function isVectorColumn(h: ColumnPgPersistenceHints): boolean {
   return h.jsType === "vector" || effectivePgStorageType(h).startsWith("vector");
@@ -132,6 +163,9 @@ export function jsValueToPgParam(value: unknown, h: ColumnPgPersistenceHints): u
     return value;
   }
   if (value instanceof Decimal) return toPG(value);
+  if (Array.isArray(value) && isDecimalArrayColumn(h)) {
+    return value.map((v) => (v instanceof Decimal ? toPG(v) : v));
+  }
   if (value instanceof Vector) return value.toString();
   if (typeof value === "string" && isLogicalJsDateColumn(h)) {
     const d = new Date(value);
@@ -158,6 +192,10 @@ export function jsValueToPgParam(value: unknown, h: ColumnPgPersistenceHints): u
  */
 export function pgValueToJsValue(value: unknown, h: ColumnPgPersistenceHints): unknown {
   if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    if (isBigintArrayColumn(h)) return value.map(bigintArrayElement);
+    if (isDecimalArrayColumn(h)) return value.map(decimalArrayElement);
+  }
   // bigint hydration is wired by construction: when the entity declares the
   // property bigint — the runtime-visible signals being the explicit
   // `jsType: "bigint"` codec or the `@AuditableField(VERSION)` semantic pin

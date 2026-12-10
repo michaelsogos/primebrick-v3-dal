@@ -10,7 +10,7 @@ function bigintToNumber(val: unknown): unknown {
   if (typeof val === "bigint") {
     const num = Number(val);
     // Return as string if it would lose precision
-    if (Math.abs(num) > Number.MAX_SAFE_INTEGER) return val;
+    if (Math.abs(num) > Number.MAX_SAFE_INTEGER) return val.toString();
     return num;
   }
   // Wire-decoded jsonb payloads (extJsonParse turns every int into bigint)

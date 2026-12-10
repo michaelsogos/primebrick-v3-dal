@@ -371,9 +371,7 @@ describe("assertPgTypeCompatible — annotation ↔ pgType whitelist", () => {
     [ARR("number"), "float4[]"],
     [ARR("number"), "int4[]"],
     [ARR("number"), "int2[]"],
-    [ARR("number"), "numeric[]"],
     [ARR("bigint"), "int8[]"],
-    [ARR("bigint"), "numeric[]"],
     [ARR("boolean"), "boolean[]"],
     [ARR("Decimal"), "numeric[]"],
   ];
@@ -408,7 +406,9 @@ describe("assertPgTypeCompatible — annotation ↔ pgType whitelist", () => {
     [ARR("UUID"), "text[]"],
     [ARR("number"), "text[]"],
     [ARR("number"), "uuid[]"],
+    [ARR("number"), "numeric[]"],  // numeric[] hydrates Decimal[] — number[] lies
     [ARR("bigint"), "int4[]"],
+    [ARR("bigint"), "numeric[]"],  // numeric[] hydrates Decimal[] — bigint[] lies
     [ARR("boolean"), "int4[]"],
     [ARR("Decimal"), "float8[]"],
   ];
