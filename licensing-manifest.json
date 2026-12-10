@@ -1,0 +1,297 @@
+{
+  "artifact": "npm-dal-pg",
+  "platform": "any",
+  "generator": "@primebrick/licensing-engine",
+  "counts": {
+    "total": 19,
+    "families": {
+      "permissive": 19
+    }
+  },
+  "platformExcluded": [],
+  "packages": [
+    {
+      "packageKey": "bignumber.js@9.3.1",
+      "name": "bignumber.js",
+      "version": "9.3.1",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright © `<2025>` `Michael Mclaughlin`",
+      "upstreamUrl": "https://github.com/MikeMcl/bignumber.js",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "json-bigint@1.0.0",
+      "name": "json-bigint",
+      "version": "1.0.0",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) 2013 Andrey Sidorov",
+      "upstreamUrl": "git@github.com:sidorares/json-bigint",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "pg-cloudflare@1.4.1",
+      "name": "pg-cloudflare",
+      "version": "1.4.1",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) 2010 - 2021 Brian Carlson",
+      "upstreamUrl": "git://github.com/brianc/node-postgres",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "pg-connection-string@2.14.1",
+      "name": "pg-connection-string",
+      "version": "2.14.1",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) 2014 Iced Development",
+      "upstreamUrl": "https://github.com/brianc/node-postgres/tree/master/packages/pg-connection-string",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "pg-cursor@2.22.1",
+      "name": "pg-cursor",
+      "version": "2.22.1",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) 2010 - 2021 Brian Carlson",
+      "upstreamUrl": "git://github.com/brianc/node-postgres",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "pg-int8@1.0.1",
+      "name": "pg-int8",
+      "version": "1.0.1",
+      "licenseDeclared": "ISC",
+      "licenseConcluded": "ISC",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright © 2017, Charmander <~@charmander.me>",
+      "upstreamUrl": "https://github.com/charmander/pg-int8",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "pg-pool@3.14.0",
+      "name": "pg-pool",
+      "version": "3.14.0",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) 2017 Brian M. Carlson",
+      "upstreamUrl": "https://github.com/brianc/node-postgres/tree/master/packages/pg-pool#readme",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "pg-protocol@1.16.1",
+      "name": "pg-protocol",
+      "version": "1.16.1",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) 2010 - 2021 Brian Carlson",
+      "upstreamUrl": "git://github.com/brianc/node-postgres",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "pg-query-stream@4.17.1",
+      "name": "pg-query-stream",
+      "version": "4.17.1",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) 2013 Brian M. Carlson",
+      "upstreamUrl": "git://github.com/brianc/node-postgres",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "pg-types@2.2.0",
+      "name": "pg-types",
+      "version": "2.2.0",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "upstreamUrl": "https://github.com/brianc/node-pg-types",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "pg@8.23.1",
+      "name": "pg",
+      "version": "8.23.1",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) 2010 - 2021 Brian Carlson",
+      "upstreamUrl": "https://github.com/brianc/node-postgres",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "pgpass@1.0.5",
+      "name": "pgpass",
+      "version": "1.0.5",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "upstreamUrl": "https://github.com/hoegaarden/pgpass",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "postgres-array@2.0.0",
+      "name": "postgres-array",
+      "version": "2.0.0",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) Ben Drucker <bvdrucker@gmail.com> (bendrucker.me)",
+      "upstreamUrl": "bendrucker/postgres-array",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "postgres-bytea@1.0.1",
+      "name": "postgres-bytea",
+      "version": "1.0.1",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) Ben Drucker <bvdrucker@gmail.com> (bendrucker.me)",
+      "upstreamUrl": "bendrucker/postgres-bytea",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "postgres-date@1.0.7",
+      "name": "postgres-date",
+      "version": "1.0.7",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) Ben Drucker <bvdrucker@gmail.com> (bendrucker.me)",
+      "upstreamUrl": "bendrucker/postgres-date",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "postgres-interval@1.2.0",
+      "name": "postgres-interval",
+      "version": "1.2.0",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) Ben Drucker <bvdrucker@gmail.com> (bendrucker.me)",
+      "upstreamUrl": "bendrucker/postgres-interval",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "reflect-metadata@0.2.2",
+      "name": "reflect-metadata",
+      "version": "0.2.2",
+      "licenseDeclared": "Apache-2.0",
+      "licenseConcluded": "Apache-2.0",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "copyright owner or entity authorized by the copyright owner that is granting the License.",
+      "upstreamUrl": "http://rbuckton.github.io/reflect-metadata",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "split2@4.2.0",
+      "name": "split2",
+      "version": "4.2.0",
+      "licenseDeclared": "ISC",
+      "licenseConcluded": "ISC",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) 2014-2018, Matteo Collina <hello@matteocollina.com>",
+      "upstreamUrl": "https://github.com/mcollina/split2",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    },
+    {
+      "packageKey": "xtend@4.0.2",
+      "name": "xtend",
+      "version": "4.0.2",
+      "licenseDeclared": "MIT",
+      "licenseConcluded": "MIT",
+      "family": "permissive",
+      "overlay": false,
+      "copyright": "Copyright (c) 2012-2014 Raynos.",
+      "upstreamUrl": "https://github.com/Raynos/xtend",
+      "obligations": [
+        "notice",
+        "license-text"
+      ]
+    }
+  ]
+}
