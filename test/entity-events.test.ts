@@ -75,12 +75,13 @@ describe("entity events — repo write path emission", () => {
     expect(emitted).toHaveLength(1);
     const e = emitted[0];
     expect(e.event.action).toBe("create");
+    expect(e.event.schema).toBe(3);
     expect(e.event.entity).toBe("simple_test");
     expect(e.event.uuid).toBe(row.uuid);
     expect(e.event.emitted_by).toBe("test-actor");
-    expect(e.entity.before).toBeNull();
-    expect(e.entity.after?.["name"]).toBe("evt-a");
-    expect(e.entity.delta?.["name"]).toEqual({ old: undefined, new: "evt-a" });
+    expect(e.entity_diff.before).toBeNull();
+    expect(e.entity_diff.after?.["name"]).toBe("evt-a");
+    expect(e.entity_diff.delta?.["name"]).toEqual({ old: undefined, new: "evt-a" });
   });
 
   it("update emits before+after+delta", async () => {
@@ -96,9 +97,9 @@ describe("entity events — repo write path emission", () => {
     expect(emitted).toHaveLength(1);
     const e = emitted[0];
     expect(e.event.action).toBe("update");
-    expect(e.entity.before?.["name"]).toBe("evt-b");
-    expect(e.entity.after?.["name"]).toBe("evt-b2");
-    expect(e.entity.delta?.["name"]).toEqual({ old: "evt-b", new: "evt-b2" });
+    expect(e.entity_diff.before?.["name"]).toBe("evt-b");
+    expect(e.entity_diff.after?.["name"]).toBe("evt-b2");
+    expect(e.entity_diff.delta?.["name"]).toEqual({ old: "evt-b", new: "evt-b2" });
   });
 
   it("delete emits action delete", async () => {
@@ -150,9 +151,9 @@ describe("entity events — repo write path emission", () => {
     expect(bulk).toHaveLength(2);
     expect(bulk.map((e) => e.event.uuid).sort()).toEqual([a.uuid, b.uuid].sort());
     for (const e of bulk) {
-      expect(e.entity.before).toBeNull();
-      expect(e.entity.after).toBeNull();
-      expect(e.entity.delta).toBeNull();
+      expect(e.entity_diff.before).toBeNull();
+      expect(e.entity_diff.after).toBeNull();
+      expect(e.entity_diff.delta).toBeNull();
       expect(e.entities?.batch).toBe(bulk[0].entities?.batch);
       // Every member event is self-contained — the full op outcome rides
       // `entities.uuids` on each one.
@@ -239,11 +240,11 @@ describe("entity events — deferred tx (beginTransaction) drain", () => {
     // thin-WITH-after: before/delta unknowable (no pre-read by design),
     // after is the rehydrated RETURNING row — richer than bulk thin events.
     for (const e of emitted) {
-      expect(e.event.schema).toBe(2);
+      expect(e.event.schema).toBe(3);
       expect(e.event.emitted_by).toBe("test-actor");
-      expect(e.entity.before).toBeNull();
-      expect(e.entity.delta).toBeNull();
-      expect(e.entity.after).not.toBeNull();
+      expect(e.entity_diff.before).toBeNull();
+      expect(e.entity_diff.delta).toBeNull();
+      expect(e.entity_diff.after).not.toBeNull();
       // Deferred-tx ops keep PLAIN actions — they are N individual writes
       // in one commit, correlated via `entities` (batch + full uuid
       // outcome), never the `bulk_*` vocabulary.
@@ -252,8 +253,8 @@ describe("entity events — deferred tx (beginTransaction) drain", () => {
         [added.value.uuid, seed.uuid].sort(),
       );
     }
-    expect(created.entity.after?.["name"]).toBe("deferred-a");
-    expect(updated.entity.after?.["name"]).toBe("deferred-b");
+    expect(created.entity_diff.after?.["name"]).toBe("deferred-a");
+    expect(updated.entity_diff.after?.["name"]).toBe("deferred-b");
   });
 
   it("a failing commit emits nothing — phantom-free by construction", async () => {

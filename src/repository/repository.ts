@@ -518,7 +518,7 @@ export class Repository {
     const actor = (options as AuditableWriteOptions).actor ?? options.eventActor ?? "system";
     const draft: EntityEventDraft = {
       event: {
-        schema: 2,
+        schema: 3,
         entity: entityApiName(entity),
         action: evt.action,
         uuid: evt.uuid,
@@ -526,7 +526,7 @@ export class Repository {
         emitted_by: actor,
         emitted_at: new Date().toISOString(),
       },
-      entity: {
+      entity_diff: {
         before: evt.before ? eventSafeRecord(evt.before) : null,
         after: evt.after ? eventSafeRecord(evt.after) : null,
         delta: evt.delta,

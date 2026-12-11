@@ -968,7 +968,7 @@ export class DeferredTransaction {
       try {
         const draft: EntityEventDraft = {
           event: {
-            schema: 2,
+            schema: 3,
             entity: entityApiName(op.entity),
             action,
             uuid,
@@ -976,7 +976,7 @@ export class DeferredTransaction {
             emitted_by: op.options?.actor ?? op.options?.eventActor ?? "system",
             emitted_at: emittedAt,
           },
-          entity: { before: null, after, delta: null },
+          entity_diff: { before: null, after, delta: null },
           entities,
         };
         void port
