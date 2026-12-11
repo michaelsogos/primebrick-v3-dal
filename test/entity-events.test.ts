@@ -13,7 +13,7 @@ import {
   DeletableFieldType,
   type UUID,
 } from "../src/index.js";
-import type { EntityEventDraft, EntityEventPort } from "../src/entity/events.js";
+import { ENTITY_EVENT_SCHEMA, type EntityEventDraft, type EntityEventPort } from "../src/entity/events.js";
 import { SimpleTestEntity } from "./entities/simple-test-entity.js";
 import {
   getTestPool,
@@ -59,6 +59,17 @@ const actorOpts = { actor: "test-actor" };
  *  the same way production auditable writes do. */
 const auditStub = { writeAudit: async () => {} };
 
+describe("entity events — schema:3 wire contract spec", () => {
+  it("declares entity_diff as the lifecycle write-state section and removes legacy write-state entity", () => {
+    const props = ENTITY_EVENT_SCHEMA.properties as Record<string, any>;
+    const envelope = props.event.properties as Record<string, any>;
+    expect(envelope.schema.const).toBe(3);
+    expect(props.entity_diff).toBeDefined();
+    expect(props.entity).toBeUndefined();
+    expect(props.entity_diff.required).toEqual(["before", "after", "delta"]);
+  });
+});
+
 describe("entity events — repo write path emission", () => {
   let repo: Repository;
   beforeAll(async () => {
@@ -79,6 +90,7 @@ describe("entity events — repo write path emission", () => {
     expect(e.event.entity).toBe("simple_test");
     expect(e.event.uuid).toBe(row.uuid);
     expect(e.event.emitted_by).toBe("test-actor");
+    expect((e as any).entity).toBeUndefined();
     expect(e.entity_diff.before).toBeNull();
     expect(e.entity_diff.after?.["name"]).toBe("evt-a");
     expect(e.entity_diff.delta?.["name"]).toEqual({ old: undefined, new: "evt-a" });
