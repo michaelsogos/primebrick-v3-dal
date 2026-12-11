@@ -97019,9 +97019,9 @@
 			"sources": [
 				{
 					"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-					"line": 98,
+					"line": 129,
 					"character": 13,
-					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L98"
+					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L129"
 				}
 			],
 			"type": {
@@ -97044,9 +97044,9 @@
 			"sources": [
 				{
 					"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-					"line": 99,
+					"line": 130,
 					"character": 12,
-					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L99"
+					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L130"
 				}
 			],
 			"type": {
@@ -97073,9 +97073,9 @@
 			"sources": [
 				{
 					"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-					"line": 102,
+					"line": 133,
 					"character": 13,
-					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L102"
+					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L133"
 				}
 			],
 			"type": {
@@ -97093,9 +97093,9 @@
 			"sources": [
 				{
 					"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-					"line": 111,
+					"line": 142,
 					"character": 16,
-					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L111"
+					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L142"
 				}
 			],
 			"signatures": [
@@ -97172,9 +97172,9 @@
 					"sources": [
 						{
 							"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-							"line": 111,
+							"line": 142,
 							"character": 16,
-							"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L111"
+							"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L142"
 						}
 					],
 					"parameters": [
@@ -97207,9 +97207,9 @@
 													"sources": [
 														{
 															"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-															"line": 111,
+															"line": 142,
 															"character": 37,
-															"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L111"
+															"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L142"
 														}
 													],
 													"type": {
@@ -97228,9 +97228,9 @@
 													"sources": [
 														{
 															"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-															"line": 111,
+															"line": 142,
 															"character": 55,
-															"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L111"
+															"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L142"
 														}
 													],
 													"type": {
@@ -97249,9 +97249,9 @@
 													"sources": [
 														{
 															"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-															"line": 111,
+															"line": 142,
 															"character": 72,
-															"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L111"
+															"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L142"
 														}
 													],
 													"type": {
@@ -97296,9 +97296,9 @@
 			"sources": [
 				{
 					"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-					"line": 125,
+					"line": 156,
 					"character": 16,
-					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L125"
+					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L156"
 				}
 			],
 			"signatures": [
@@ -97383,9 +97383,9 @@
 					"sources": [
 						{
 							"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-							"line": 125,
+							"line": 156,
 							"character": 16,
-							"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L125"
+							"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L156"
 						}
 					],
 					"parameters": [
@@ -97430,9 +97430,9 @@
 			"sources": [
 				{
 					"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-					"line": 159,
+					"line": 193,
 					"character": 16,
-					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L159"
+					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L193"
 				}
 			],
 			"signatures": [
@@ -97493,9 +97493,9 @@
 					"sources": [
 						{
 							"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-							"line": 159,
+							"line": 193,
 							"character": 16,
-							"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L159"
+							"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L193"
 						}
 					],
 					"parameters": [
@@ -97540,9 +97540,9 @@
 			"sources": [
 				{
 					"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-					"line": 203,
+					"line": 241,
 					"character": 16,
-					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L203"
+					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L241"
 				}
 			],
 			"signatures": [
@@ -97555,9 +97555,9 @@
 					"sources": [
 						{
 							"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-							"line": 203,
+							"line": 241,
 							"character": 16,
-							"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L203"
+							"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L241"
 						}
 					],
 					"parameters": [
@@ -97595,9 +97595,9 @@
 			"sources": [
 				{
 					"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-					"line": 212,
+					"line": 250,
 					"character": 16,
-					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L212"
+					"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L250"
 				}
 			],
 			"signatures": [
@@ -97682,9 +97682,9 @@
 					"sources": [
 						{
 							"fileName": "primebrick-dal-v3/src/meta/column-pg-io.ts",
-							"line": 212,
+							"line": 250,
 							"character": 16,
-							"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L212"
+							"url": "https://github.com/michaelsogos/primebrick-v3-dal/blob/main/src/meta/column-pg-io.ts#L250"
 						}
 					],
 					"typeParameters": [
