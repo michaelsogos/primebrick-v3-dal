@@ -2021,7 +2021,7 @@ foreign for merge/conflict purposes. |
 | Field | Type | Description |
 |-------|------|-------------|
 | event | `EntityEventEnvelope` |  |
-| entity | `{ before: Record<string, unknown> \| null; after: Record<string, unknown> \| null; delta: Record<string, { old: unknown; new: unknown }> \| null }` | Entity-state section — the single-row specialization. |
+| entity_diff | `{ before: Record<string, unknown> \| null; after: Record<string, unknown> \| null; delta: Record<string, { old: unknown; new: unknown }> \| null }` | Write-diff section — the lifecycle/write specialization. |
 | entities | `{ batch: string; uuids: string[] }` | Grouped-operation section — present iff this event is one item of a
  grouped operation (a bulk op, or a deferred-tx commit — every event
  drained from one commit shares it). `batch` correlates the sibling events;
@@ -2038,7 +2038,7 @@ What the repo write path hands the port — the full event MINUS
 | Field | Type | Description |
 |-------|------|-------------|
 | event | `Omit<EntityEventEnvelope, "service" \| "subject">` |  |
-| entity | `{ before: Record<string, unknown> \| null; after: Record<string, unknown> \| null; delta: Record<string, { old: unknown; new: unknown }> \| null }` |  |
+| entity_diff | `{ before: Record<string, unknown> \| null; after: Record<string, unknown> \| null; delta: Record<string, { old: unknown; new: unknown }> \| null }` |  |
 | entities | `{ batch: string; uuids: string[] }` |  |
 
 ### `EntityEventPort`
@@ -4087,7 +4087,7 @@ Email — same RFC-5322-simplified regex the config validator and the FE
 ### `ENTITY_EVENT_SCHEMA`
 
 JSON Schema for `endpoints.events` payload_schema + wire docs —
- the `{event,entity,entities}` contract (schema:2). `emitted_by` declares
+ the `{event,entity_diff,entities}` lifecycle contract (schema:3). `emitted_by` declares
  `format:"actor_token"` — actor tokens may be uuids OR `system:<code>`,
  so `uuid` would lie.
 
@@ -7110,7 +7110,7 @@ never masquerade as user edits.
 |-----------|------|-------------|
 | targetSchema | `Record<string, unknown> \| undefined` |  |
 | sourceSchema | `Record<string, unknown> \| undefined` |  |
-| sourceEntity | `{ key: string; entity: string; table: string } \| undefined` |  |
+| sourceEntity | `{ entity: string; table: string } \| undefined` |  |
 | map | `PayloadMap` |  |
 
 ### `sequenceBoundUuid(seed): string`
