@@ -2299,3 +2299,13 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
     calculated,
   };
 }
+
+/** FLE physical invariant (piece 4/12 ratified) — the columns that PHYSICALLY
+ *  exist in the base table: every declared column EXCEPT `@FieldSecured` ones,
+ *  which live exclusively in the `<table>_pii` ext artifact. Every SQL builder
+ *  enumerating columns against the base table (projection, RETURNING, temp
+ *  tables) MUST use this — enumerating `meta.columns` raw would reference
+ *  columns the base never carries (fail-loud SQL at best). */
+export function physicalBaseColumns(meta: EntityPersistenceMeta): EntityPersistenceMeta["columns"][string][] {
+  return Object.values(meta.columns).filter((c) => c.fieldSecured !== true);
+}

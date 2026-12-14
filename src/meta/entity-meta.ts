@@ -47,6 +47,7 @@ export {
   getCalculatedColumn,
   getPrimaryKeyColumn,
   getEntityPersistenceMeta,
+  physicalBaseColumns,
   listEntityPersistencePropertyKeys,
   syncImplicitEntityColumns,
   type EntityClass,

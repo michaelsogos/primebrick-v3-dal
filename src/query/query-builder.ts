@@ -1,5 +1,5 @@
 import type { EntityClass } from "../meta/entity-meta.js";
-import { getColumnName, getCalculatedColumn, getEntityPersistenceMeta, getTableName, getQualifiedTableName } from "../meta/entity-meta.js";
+import { getColumnName, getCalculatedColumn, getEntityPersistenceMeta, getTableName, getQualifiedTableName, physicalBaseColumns } from "../meta/entity-meta.js";
 
 import type { FieldProjector, FieldRef, FilterExpr, GroupByOperand, JoinExpr, SortingExpr } from "./dsl.js";
 import type { WithDeletedRecords } from "../types/types.js";
@@ -116,8 +116,10 @@ function renderProjection(entity: EntityClass, fields: FieldProjector[] | undefi
     }));
   } else {
     // Default: all persisted columns from base entity, aliased to TS property name.
+    // FLE physical invariant: `@FieldSecured` columns never live in the base
+    // table — they are served app-side by the read path (M4), never selected.
     const meta = getEntityPersistenceMeta(entity);
-    for (const c of Object.values(meta.columns)) {
+    for (const c of physicalBaseColumns(meta)) {
       assertValidIdentPart(c.propertyKey, "propertyKey");
       projections.push(`${qTable(entity, tableNameOverride)}.${quoteIdent(c.sqlName)} AS ${quoteIdent(c.propertyKey)}`);
     }
@@ -614,7 +616,7 @@ export function buildVectorSearchQuery(input: VectorHybridInput): SqlQuery {
       }
     }
   } else {
-    for (const c of Object.values(meta.columns)) {
+    for (const c of physicalBaseColumns(meta)) {
       projection.push(`${baseTable}.${quoteIdent(c.sqlName)} AS ${quoteIdent(c.propertyKey)}`);
     }
   }
