@@ -18,6 +18,8 @@ export {
   IanaOf,
   ReasonOf,
   WriteOnce,
+  FieldSecured,
+  OwnershipEdge,
   sequenceBoundUuid,
   AuditTrail,
   AuditTrailEntity,

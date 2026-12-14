@@ -231,6 +231,22 @@ type ColumnRegistration = {
   /** `@WriteOnce()` — write-once lifecycle declaration: settable while
    *  empty, frozen once set, forever. Derives the served `write_once`. */
   writeOnce?: boolean;
+  /** `@FieldSecured(...)` — FLE declaration (piece 3 ratified): the column
+   *  value is sealed per-record before the SQL write funnel and never
+   *  persists plaintext. The column physically lives in the `<table>_pii`
+   *  artifact, never in the base table. */
+  fieldSecured?: boolean;
+  /** Tier per column — `encrypted` cold (display-only decrypt, default) vs
+   *  `encrypted+hot` (also mirrored in the RAM query index, queryable). */
+  securedTier?: "encrypted" | "encrypted+hot";
+  /** Composable hard-uniqueness declaration (piece 12 ratified): enforced
+   *  write-side via advisory lock + RAM-index compare, never a PG unique
+   *  index (random-nonce ciphertext cannot carry one). */
+  securedUnique?: boolean;
+  /** `@OwnershipEdge("entity")` — the FK column carries the ownership edge
+   *  fact: the row's data subject is owned through the named entity,
+   *  cascading erasure semantics (piece 3.4 ratified). */
+  ownershipEdge?: string;
 };
 
 /**
@@ -1023,6 +1039,30 @@ export function WriteOnce(): PropertyDecorator {
   };
 }
 
+/** FLE declaration (piece 3 ratified) — the column is sealed per-record
+ *  before the SQL write funnel; plaintext never persists. Default tier is
+ *  cold `encrypted` (display-only decrypt); `encrypted+hot` mirrors the
+ *  value into the RAM query index (exact/LIKE/sort power). `unique` is the
+ *  composable hard-uniqueness declaration of piece 12. */
+export function FieldSecured(opts?: { tier?: "encrypted" | "encrypted+hot"; unique?: boolean }): PropertyDecorator {
+  return function (target: object, propertyKey: string | symbol) {
+    const ctor = (target as { constructor: Function }).constructor;
+    const col = touchColumn(ctor, propertyKey);
+    col.fieldSecured = true;
+    col.securedTier = opts?.tier ?? "encrypted";
+    if (opts?.unique) col.securedUnique = true;
+  };
+}
+
+/** Ownership edge declaration (piece 3.4 ratified) — placed on the FK
+ *  column: the row's data subject is owned through the named entity. */
+export function OwnershipEdge(entity: string): PropertyDecorator {
+  return function (target: object, propertyKey: string | symbol) {
+    const ctor = (target as { constructor: Function }).constructor;
+    touchColumn(ctor, propertyKey).ownershipEdge = entity;
+  };
+}
+
 /** Marks an entity as having an audit trail table.
  *  `options.retention` overrides the audit-table retention window —
  *  default `"12 months"` (audit is a bounded operational cost, not an
@@ -1450,6 +1490,15 @@ export type EntityPersistenceMeta = {
       /** `@WriteOnce` — write-once lifecycle: settable while empty, frozen
        *  once set. Derives the served `write_once`; the class owns it. */
       writeOnce?: boolean;
+      /** `@FieldSecured` — FLE declaration: sealed per-record before the
+       *  write funnel; physically lives in the `<table>_pii` artifact. */
+      fieldSecured?: boolean;
+      /** Tier — `encrypted` cold (default) vs `encrypted+hot` (RAM index). */
+      securedTier?: "encrypted" | "encrypted+hot";
+      /** Composable hard-uniqueness declaration (piece 12). */
+      securedUnique?: boolean;
+      /** `@OwnershipEdge` — FK column carrying the ownership edge fact. */
+      ownershipEdge?: string;
       castInJoin?: string;
       /** `@Partition()` — RANGE partition key marker + options. */
       isPartition?: boolean;
@@ -1701,7 +1750,34 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
     if (reg.partitionOpts !== undefined) entry.partitionOpts = reg.partitionOpts;
     if (reg.isRetention !== undefined) entry.isRetention = reg.isRetention;
     if (reg.retentionOpts !== undefined) entry.retentionOpts = reg.retentionOpts;
+    if (reg.fieldSecured === true) {
+      entry.fieldSecured = true;
+      entry.securedTier = reg.securedTier ?? "encrypted";
+      if (reg.securedUnique === true) entry.securedUnique = true;
+    }
+    if (reg.ownershipEdge !== undefined) entry.ownershipEdge = reg.ownershipEdge;
     columns[reg.sqlName] = entry;
+  }
+
+  // ── FLE anonymize capability auto-derivation (piece 7.5, Q-mixin-B
+  //    ratified): `@FieldSecured` IS the declaration — any entity carrying
+  //    at least one secured column gains the system-owned write-once
+  //    `anonymized_at` audit-class column during meta collection. Never a
+  //    mixin you can forget: the illegal state is impossible to represent.
+  //    Schema-diff/migrations see it as any column; the erasure operation
+  //    of piece 9 writes it once (null → timestamp). */
+  const hasSecuredColumns = Object.values(columns).some((c) => c.fieldSecured === true);
+  if (hasSecuredColumns && columns.anonymized_at === undefined) {
+    columns.anonymized_at = {
+      propertyKey: "anonymized_at",
+      sqlName: "anonymized_at",
+      isKey: false,
+      isUnique: false,
+      inferredPgType: "timestamptz",
+      usePostgresIdentity: false,
+      nullable: true,
+      writeOnce: true,
+    };
   }
 
   // ── @IanaOf resolution — the binding is class-internal, so validation

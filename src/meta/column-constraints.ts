@@ -198,6 +198,12 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       ...(ianaZoneByInstant.has(col.key)
         ? { datetime_iana_toggle: { record_iana_field: ianaZoneByInstant.get(col.key)! } }
         : {}),
+      // `@FieldSecured` — the served secured+tier facts are class facts
+      // (piece 3.5): the FE cross-references them with row-level presence
+      // for the shield-lock/shield-x affordances (piece 7.4).
+      ...(phys.fieldSecured === true
+        ? { secured: true, secured_tier: phys.securedTier ?? ("encrypted" as const) }
+        : {}),
       // `@ReasonOf` reverse facet — the parent column (the watched field)
       // serves the capture binding naming its reason column: writes moving
       // this field are reason-captured through the merged confirm dialog.
@@ -766,8 +772,33 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       const physCol = persistence.columns[col.key];
       if (physCol && col.kind === undefined) {
         const physPgType = physCol.pgType ?? physCol.inferredPgType;
+        // FLE class facts are derived, never authored (piece 3.5 — same
+        // doctrine as every derived prop): hand-authoring them is drift.
+        if ((col as { secured?: unknown }).secured !== undefined || (col as { secured_tier?: unknown }).secured_tier !== undefined) {
+          throw new Error(
+            `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors the secured class fact — ` +
+              `secured/secured_tier derive from the @FieldSecured declaration, never from authored meta`,
+          );
+        }
+        // FLE query-power enforcement (piece 3.2 ratified): a COLD secured
+        // column is ciphertext at rest — no index, no ILIKE, no ORDER BY
+        // can ever exist for it. Query flags are forced OFF by derivation
+        // (the virtual-column precedent); authoring any of them truthy is
+        // a construction contradiction — boot error at declaration time.
+        const coldSecured = physCol.fieldSecured === true && (physCol.securedTier ?? "encrypted") === "encrypted";
+        if (coldSecured) {
+          const contradicted = QUERY_FLAGS.filter((f) => col[f] === true);
+          if (contradicted.length > 0) {
+            throw new Error(
+              `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors ${contradicted.map((f) => `${f}:true`).join(", ")} on a cold secured column — ` +
+                `ciphertext carries no query power; either drop the flag${contradicted.length === 1 ? "" : "s"} or declare tier "encrypted+hot" (RAM query index)`,
+            );
+          }
+        }
+        const flagDefaultFor = (f: (typeof QUERY_FLAGS)[number]) =>
+          coldSecured ? false : defaultQueryFlag(f, col.key, col.type, physPgType);
         const restated = QUERY_FLAGS.filter(
-          (f) => col[f] !== undefined && col[f] === defaultQueryFlag(f, col.key, col.type, physPgType),
+          (f) => col[f] !== undefined && col[f] === flagDefaultFor(f),
         );
         if (restated.length > 0) {
           throw new Error(
@@ -777,7 +808,7 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
         }
         const flagDefaults: Record<string, boolean> = {};
         for (const f of QUERY_FLAGS)
-          if (col[f] === undefined && !defaultQueryFlag(f, col.key, col.type, physPgType)) flagDefaults[f] = false;
+          if (col[f] === undefined && !flagDefaultFor(f)) flagDefaults[f] = false;
         // An authored `searchable:true` that escapes restatement survives
         // only because the derived default is FALSE — it declares scope
         // the wire allowlist can never admit. Intent contradicting

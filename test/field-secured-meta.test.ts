@@ -47,7 +47,7 @@ class FseSecuredEntity {
   @Key()
   uuid!: UUID;
 
-  @Column({ pgType: "text" })
+  @Column({ pgType: "text", nullable: false })
   name!: string;
 
   @FieldSecured()
@@ -116,6 +116,7 @@ describe("anonymized_at — auto-derived, impossible to forget (piece 7.5)", () 
 describe("query-flag enforcement — cold columns cannot pretend query power (piece 3.2)", () => {
   const baseMeta = () => ({
     entity: "fse_test_secured",
+    display_field: "name",
     columns: [
       { key: "email", type: "text", order: 1 } as MetaColumn,
       { key: "tax_code", type: "text", order: 2 } as MetaColumn,
