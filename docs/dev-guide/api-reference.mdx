@@ -617,6 +617,43 @@ Code: `ERR04`. HTTP 409.
 
 Composition root — empty on purpose. `extends Mixin(EntityBase)`.
 
+### `FieldCiphertextFormatError`
+
+Input claims the `enc:` shape but violates the format grammar.
+
+### `FleCustodyNotConfiguredError`
+
+The write-path found secured columns but no custody port was injected
+ at bootstrap — fail-closed by construction: sealing is impossible, so
+ the write is impossible. Codified for the RFC7807 surface.
+
+| Property | Type | Description |
+|----------|------|-------------|
+| code | `"FLE_CUSTODY_NOT_CONFIGURED"` |  |
+
+#### `FleCustodyNotConfiguredError(message)`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| message | `string` |  |
+
+### `FleSubjectRequiredError`
+
+The write-path was asked to touch secured columns without the row
+ subject (piece 4 Q4.1 ratified: uuid v7 is the total applicative
+ identity — updates touching secured fields must carry uuid in the
+ payload identity; a constructive error, never a silent pre-read).
+
+| Property | Type | Description |
+|----------|------|-------------|
+| code | `"FLE_SUBJECT_REQUIRED"` |  |
+
+#### `FleSubjectRequiredError(message)`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| message | `string` |  |
+
 ### `ManifestError`
 
 | Property | Type | Description |
@@ -761,7 +798,13 @@ means "the row existed when you read it but is now gone".
 
 ### `Repository`
 
-#### `Repository(db, token, bulkTimeoutMs)`
+| Property | Type | Description |
+|----------|------|-------------|
+| fleCustody | `FieldKeyCustodyPort` | FLE custody port (piece 4 Q4.3) — injected from DalConfig, threaded
+ into every tx-scoped clone of this repo. Absent means: any write
+ touching secured columns fails closed at write-time. |
+
+#### `Repository(db, token, bulkTimeoutMs, fleCustody)`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -771,6 +814,9 @@ means "the row existed when you read it but is now gone".
   *Many method — the transaction must complete within this bound or it is
   aborted and rolled back. `0`/`undefined` disables the budget.
   Per-call override: `BulkOptions.timeoutMs`. |
+| fleCustody | `FieldKeyCustodyPort` | FLE custody port (piece 4 Q4.3) — injected from DalConfig, threaded
+ into every tx-scoped clone of this repo. Absent means: any write
+ touching secured columns fails closed at write-time. |
 
 #### `Repository.findById(entity, id, options): Promise<TResult \| null>`
 
@@ -1894,7 +1940,7 @@ Collaboration fragment injected by `assembleMeta` at serve time.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| config | `Required<Pick<DalConfig, "max" \| "connectionString" \| "schemas" \| "statementTimeoutMs" \| "bulkTimeoutMs" \| "connectionTimeoutMillis" \| "idleTimeoutMillis" \| "applicationName">> & Pick<DalConfig, "sharedTables" \| "maxUses" \| "repoDecorator">` | The resolved configuration (defaults merged with user-provided config). |
+| config | `Required<Pick<DalConfig, "max" \| "connectionString" \| "schemas" \| "statementTimeoutMs" \| "bulkTimeoutMs" \| "connectionTimeoutMillis" \| "idleTimeoutMillis" \| "applicationName">> & Pick<DalConfig, "sharedTables" \| "maxUses" \| "repoDecorator" \| "fieldKeyCustody">` | The resolved configuration (defaults merged with user-provided config). |
 | eventPort | `EntityEventPort` | Domain-event transport port — assigned ONCE at service boot
 (`dal.eventPort = makeNatsEntityEventPort(code)`). From that point
 every `entityService(cfg)` emits one `EntityEvent` per affected row
@@ -1946,6 +1992,11 @@ decoration applies uniformly without consumers building their own
 repositories. Tx-scoped repositories handed to `dal.transaction(fn)`
 callbacks are NOT decorated — writes inside an open transaction must
 not trigger cache writes/invalidation before commit. |
+| fieldKeyCustody | `FieldKeyCustodyPort` | FLE key custody port (piece 4 Q4.3 ratified) — the injected seam through
+which writes on `@FieldSecured` columns resolve per-record DEKs. The DAL
+is a leaf: the consumer implements the port (mesh-root unwrap +
+`<schema>.crypto_keys` store). Absent port + secured write = the write
+fails closed with the codified custody error, never a plaintext fallback. |
 
 ### `DictFacet`
 
@@ -2201,6 +2252,27 @@ A single validation finding. `path` is the entity field key (or a
 | code | `"required" \| "immutable" \| "write_once" \| "schema_mismatch" \| "invalid_type" \| "too_small" \| "too_big" \| "invalid_string" \| "invalid_json" \| "not_in_vocab" \| "incomplete_pair"` |  |
 | message | `string` |  |
 
+### `FieldKeyCustodyPort`
+
+Field key custody port — the injected seam through which the write-path
+resolves per-record DEKs (piece 4 Q4.3 ratified: key custody is a port
+injected in the DAL/bootstrap; the DAL is a leaf and never imports the
+custody implementation).
+
+Contract (piece 2 fork C ratified):
+- keys are per-record pure: subject = the row's own uuid; no FK chaining
+  at write-time, ever;
+- the key is born lazy at the first secured write of the row and lives
+  for the row's whole lifetime — an update RE-SEALS WITH THE SAME KEY,
+  never rotates;
+- resolution joins the caller's transaction through the provided
+  executor: key row + base row + ext row commit atomically — never an
+  orphan key of a failed write, never a row whose key never existed.
+
+The executor is the tx-scoped query channel of the in-flight write —
+implementations must use it for every custody read/write so atomicity
+holds by construction.
+
 ### `IAuditableEntity`
 
 Entity has audit stamps (created_at/by, updated_at/by, version).
@@ -2282,6 +2354,14 @@ One declared key of an `x_map_keys` declaration (e.g. a template's
 | schema | `Record<string, unknown>` |  |
 | required | `boolean` |  |
 | description | `string` |  |
+
+### `ParsedFieldCiphertext`
+
+| Field | Type | Description |
+|-------|------|-------------|
+| version | `string` |  |
+| subject | `string` |  |
+| payload | `string` | base64url segment — iv ‖ ciphertext ‖ tag. |
 
 ### `PartitionMaintenanceReport`
 
@@ -4093,6 +4173,25 @@ JSON Schema for `endpoints.events` payload_schema + wire docs —
 
 **Type:** `Record<string, unknown>`
 
+### `FIELD_CRYPTO_VERSION`
+
+Field ciphertext envelope — the frozen `enc:v1` format as pure data.
+
+Contract source: feature-field-security-fle.md piece 7.7 — the format is
+FROZEN: `enc:v1:<subject>:<base64url(iv‖ct‖tag)>`. Every ciphertext ever
+written carries this shape — in live rows, backups, audit deltas,
+replicas — so the grammar can never drift. The embedded subject makes
+every ciphertext self-describing in forensics/backup inspection without
+external context, and is what makes key-destruction erasure renderable.
+
+This module is PURE DATA (piece 6.5): types + parse/build/validate only.
+It performs no cryptographic operation and imports nothing — core is
+environment-neutral by hard invariant (no `node:crypto` here, ever).
+The seal/open operations live in `@primebrick/dal-pg` where the
+interception is repository-level and `node:crypto` sync is legitimate.
+
+**Type:** `"v1"`
+
 ### `Filter`
 
 **Type:** `{ fieldValue: ; fieldField: ; raw: ; expr: ; group:  }`
@@ -4927,6 +5026,16 @@ Parameterized on the registry — no service-specific imports live here.
 | opts | `BuildEntitySnapshotOptions` |  |
 | generatedAt | `string` |  |
 
+### `buildFieldCiphertext(subject, payload): string`
+
+Compose the frozen envelope shape from its segments — the inverse of
+ parse, for producers that already hold ciphertext bytes.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| subject | `string` |  |
+| payload | `string` |  |
+
 ### `buildPatchFilename(diff, d): string`
 
 | Parameter | Type | Description |
@@ -5126,7 +5235,7 @@ Override SQL name / `pgType` / `nullable` only; otherwise the property is alread
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| col | `{ propertyKey: string; sqlName: string; isKey: boolean; isUnique: boolean; uniques: { name: string; order: number }[]; nullable: boolean; nullableAuthored: boolean; pgType: string; jsType: JsType; defaultSql: string; length: number; precision: number; scale: number; inferredPgType: string; usePostgresIdentity: boolean; isAuditable: boolean; auditableType: AuditableFieldType; isDeletable: boolean; deletableType: DeletableFieldType; isSynchronizable: boolean; synchronizableType: SynchronizableFieldType; isClone: boolean; cloneType: CloneFieldType; refEntity: string; seqBound: SequenceBound; ianaOf: string; reasonOf: string; writeOnce: boolean; castInJoin: string; isPartition: boolean; partitionOpts: PartitionOptions; isRetention: boolean; retentionOpts: { duration: string } }` |  |
+| col | `{ propertyKey: string; sqlName: string; isKey: boolean; isUnique: boolean; uniques: { name: string; order: number }[]; nullable: boolean; nullableAuthored: boolean; pgType: string; jsType: JsType; defaultSql: string; length: number; precision: number; scale: number; inferredPgType: string; usePostgresIdentity: boolean; isAuditable: boolean; auditableType: AuditableFieldType; isDeletable: boolean; deletableType: DeletableFieldType; isSynchronizable: boolean; synchronizableType: SynchronizableFieldType; isClone: boolean; cloneType: CloneFieldType; refEntity: string; seqBound: SequenceBound; ianaOf: string; reasonOf: string; writeOnce: boolean; fieldSecured: boolean; securedTier: "encrypted" \| "encrypted+hot"; securedUnique: boolean; ownershipEdge: string; castInJoin: string; isPartition: boolean; partitionOpts: PartitionOptions; isRetention: boolean; retentionOpts: { duration: string } }` |  |
 
 ### `columnSchemaLeaf(col): { type: string \| string[]; format: string; enum: string[] }`
 
@@ -5543,6 +5652,18 @@ nearest `tsconfig.json` so path aliases resolve correctly.
 | entity | `EntityClass` |  |
 | key | `K` |  |
 
+### `FieldSecured(opts): PropertyDecorator`
+
+FLE declaration (piece 3 ratified) — the column is sealed per-record
+ before the SQL write funnel; plaintext never persists. Default tier is
+ cold `encrypted` (display-only decrypt); `encrypted+hot` mirrors the
+ value into the RAM query index (exact/LIKE/sort power). `unique` is the
+ composable hard-uniqueness declaration of piece 12.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| opts | `{ tier: "encrypted" \| "encrypted+hot"; unique: boolean }` |  |
+
 ### `filterNavTree(nodes, isLeafVisible): { visible: ModuleNavNode[]; hidden: ModuleNavNode[] }`
 
 Filter the tree by leaf visibility into TWO parallel forests (parent B4):
@@ -5939,6 +6060,14 @@ permission check).
 |-----------|------|-------------|
 | actions | `readonly EntityAction[] \| undefined` |  |
 | op | `string` |  |
+
+### `isFieldCiphertext(value): value is string`
+
+Type guard — the value is a well-formed v1 field ciphertext.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| value | `unknown` |  |
 
 ### `isIsoDate(v): boolean`
 
@@ -6373,6 +6502,17 @@ are platform-stable.
 |-----------|------|-------------|
 | col | `MetaColumn` |  |
 
+### `openFieldValue(dek, value): string`
+
+Open a sealed field value. The envelope's own subject segment is bound
+into the GCM AAD — a transplanted or tampered subject self-defeats.
+Authentication failure ALWAYS throws FieldIntegrityViolationError.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| dek | `Buffer` |  |
+| value | `string` |  |
+
 ### `orderedColumns(columns): MetaColumn[]`
 
 Columns in display order: sticky group → normal group → audited group,
@@ -6384,6 +6524,15 @@ comparator returns NaN on undefined and corrupts the whole sort.
 |-----------|------|-------------|
 | columns | `readonly MetaColumn[] \| null \| undefined` |  |
 
+### `OwnershipEdge(entity): PropertyDecorator`
+
+Ownership edge declaration (piece 3.4 ratified) — placed on the FK
+ column: the row's data subject is owned through the named entity.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| entity | `string` |  |
+
 ### `parseDecimal(input): Decimal`
 
 Parse a decimal string into unscaled form.
@@ -6394,6 +6543,15 @@ Scale is preserved as written (`"1.230"` → scale 3).
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | input | `string` |  |
+
+### `parseFieldCiphertext(value): ParsedFieldCiphertext`
+
+Parse a ciphertext value into its self-describing segments.
+ Throws FieldCiphertextFormatError on malformed input.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| value | `string` |  |
 
 ### `parseGraceSpec(text): ReviveSpec \| null`
 
@@ -7079,6 +7237,18 @@ satisfies the hint; a bare `type:"string"` is a lie.
 |-----------|------|-------------|
 | field | `string` |  |
 | prop | `Record<string, unknown>` |  |
+
+### `sealFieldValue(dek, subject, plaintext): string`
+
+Seal a plaintext field value under the subject's DEK. Random 12-byte iv
+per seal — the same plaintext+key never yields the same ciphertext twice.
+Synchronous single path (piece 6.5) — never a promise, never a microtask.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| dek | `Buffer` |  |
+| subject | `string` |  |
+| plaintext | `string` |  |
 
 ### `searchableTextColumns(columns): MetaColumn[]`
 
