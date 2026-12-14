@@ -167,15 +167,15 @@ describe("snapshot derivation — <schema>.crypto_keys fixed-shape artifact", ()
 describe("emitted patch SQL — artifacts materialize through the signed machinery", () => {
   it("new secured entity → patch creates base + ext + crypto_keys", () => {
     const { sql } = patchFor([FaContactEntity as never]);
-    expect(sql).toContain(`CREATE TABLE "crm"."fa_test_contacts"`);
-    expect(sql).toContain(`CREATE TABLE "crm"."fa_test_contacts_pii"`);
+    expect(sql).toContain(`CREATE TABLE IF NOT EXISTS "crm"."fa_test_contacts"`);
+    expect(sql).toContain(`CREATE TABLE IF NOT EXISTS "crm"."fa_test_contacts_pii"`);
     expect(sql).toContain(`"entity_uuid" uuid NOT NULL`);
     expect(sql).toContain(`"value" text`);
     expect(sql).toContain(`"subject_id" text`);
     expect(sql).toContain(`"wrapped_dek" text`);
     expect(sql).toContain(`"destroyed_at"`);
     // the base table must NOT create the secured columns
-    const baseSection = sql.slice(sql.indexOf(`CREATE TABLE "crm"."fa_test_contacts"`), sql.indexOf(`CREATE TABLE "crm"."fa_test_contacts_pii"`));
+    const baseSection = sql.slice(sql.indexOf(`CREATE TABLE IF NOT EXISTS "crm"."fa_test_contacts"`), sql.indexOf(`CREATE TABLE IF NOT EXISTS "crm"."fa_test_contacts_pii"`));
     expect(baseSection).not.toContain(`"value"`);
     expect(baseSection).not.toContain(`"notes"`);
   });

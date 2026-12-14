@@ -122,13 +122,20 @@ export function buildEntitySnapshot(
   generatedAt = new Date().toISOString()
 ): SchemaSnapshot {
   const tables: SchemaSnapshot["tables"] = {};
+  const cryptoKeysSchemas = new Set<string>();
   for (const ctor of registry) {
     const meta = getEntityPersistenceMeta(ctor);
     const key = tableKey(meta.tableSchema, meta.tableName);
     const annots = opts?.annotations;
     const columns: Record<string, SchemaColumnMeta> = {};
     let ord = 1;
+    // FLE artifact derivation (piece 13, F13.1=B ratified): secured columns
+    // NEVER live in the base table — they physically belong to the wide 1-1
+    // `<table>_pii` extension artifact derived below. The base snapshot
+    // skips them here; everything else (anonymized_at included) rides base.
+    const securedColumns = Object.entries(meta.columns).filter(([, c]) => c.fieldSecured === true);
     for (const [sqlName, c] of Object.entries(meta.columns)) {
+      if (c.fieldSecured === true) continue;
       const hint = meta.reasonCompanion === true
         ? (c.pgType ?? c.inferredPgType)
         : opts?.annotations
@@ -193,6 +200,95 @@ export function buildEntitySnapshot(
             })),
           }
         : {}),
+    };
+    // FLE artifacts (piece 13, F13.1=B + piece 12 ratified): hidden system
+    // entities derived physically by the schema-diff layer — never
+    // entityClassName-backed, zero CRUD/meta/nav/MCP surface by construction.
+    // They live in the snapshot as ordinary physical tables so the standard
+    // columnar diff covers census evolution (a newly-secured column diffs as
+    // ALTER TABLE … ADD COLUMN — no special migration machinery, ever).
+    if (securedColumns.length > 0) {
+      const extColumns: Record<string, SchemaColumnMeta> = {
+        entity_uuid: {
+          name: "entity_uuid",
+          ordinalPosition: 1,
+          dataType: "uuid",
+          typname: "uuid",
+          isPrimaryKey: true,
+          isNullable: false,
+        },
+      };
+      let extOrd = 2;
+      for (const [sqlName] of securedColumns) {
+        // One ciphertext column per secured field, same name — text because
+        // the frozen `enc:v1` envelope is self-describing text; nullable
+        // because null is the clear-value state, never a sealed value.
+        extColumns[sqlName] = {
+          name: sqlName,
+          ordinalPosition: extOrd++,
+          dataType: "text",
+          typname: "text",
+          isPrimaryKey: false,
+          isNullable: true,
+        };
+      }
+      tables[tableKey(meta.tableSchema, `${meta.tableName}_pii`)] = {
+        kind: "table",
+        schema: meta.tableSchema,
+        name: `${meta.tableName}_pii`,
+        artifact: "fle_ext",
+        columns: extColumns,
+      };
+      cryptoKeysSchemas.add(meta.tableSchema);
+    }
+  }
+
+  // `<schema>.crypto_keys` — the per-schema wrapped-DEK custody artifact,
+  // fixed shape canonical (piece 12): one per owning schema no matter how
+  // many secured entities. `wrapped_dek` is NULL until the anchor ceremony
+  // seals it (genesis fail-closed ordering); `destroyed_at` is the
+  // crypto-shredding stamp — the row survives destruction as evidence.
+  for (const schema of cryptoKeysSchemas) {
+    tables[tableKey(schema, "crypto_keys")] = {
+      kind: "table",
+      schema,
+      name: "crypto_keys",
+      artifact: "fle_crypto_keys",
+      columns: {
+        subject_id: {
+          name: "subject_id",
+          ordinalPosition: 1,
+          dataType: "text",
+          typname: "text",
+          isPrimaryKey: true,
+          isNullable: false,
+        },
+        wrapped_dek: {
+          name: "wrapped_dek",
+          ordinalPosition: 2,
+          dataType: "text",
+          typname: "text",
+          isPrimaryKey: false,
+          isNullable: true,
+        },
+        created_at: {
+          name: "created_at",
+          ordinalPosition: 3,
+          dataType: "timestamptz",
+          typname: "timestamptz",
+          isPrimaryKey: false,
+          isNullable: false,
+          defaultSql: "clock_timestamp()",
+        },
+        destroyed_at: {
+          name: "destroyed_at",
+          ordinalPosition: 4,
+          dataType: "timestamptz",
+          typname: "timestamptz",
+          isPrimaryKey: false,
+          isNullable: true,
+        },
+      },
     };
   }
   return { version: 1, generatedAt, source: "entities", tables };

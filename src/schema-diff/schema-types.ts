@@ -82,6 +82,13 @@ export type SchemaTableMeta = {
   schema: string;
   name: string;
   entityClassName?: string;
+  /** FLE physical-artifact marker (piece 13, F13.1=B ratified): the table
+   *  is derived from the `@FieldSecured` census by the schema-diff layer —
+   *  a hidden system entity with ZERO domain surface (no CRUD/meta/nav/MCP)
+   *  by construction: it never carries `entityClassName`. `fle_ext` is the
+   *  per-entity wide 1-1 ciphertext extension; `fle_crypto_keys` is the
+   *  per-schema wrapped-DEK custody table. */
+  artifact?: "fle_ext" | "fle_crypto_keys";
   /** Entity: @AuditTrail() decorator present */
   isAuditable?: boolean;
   /** Entity: resolved @Partition declaration (pg_partman RANGE parent) —
