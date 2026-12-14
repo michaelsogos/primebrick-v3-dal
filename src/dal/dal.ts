@@ -145,6 +145,15 @@ export interface DalConfig {
    * not trigger cache writes/invalidation before commit.
    */
   repoDecorator?: (repo: Repository) => Repository;
+
+  /**
+   * FLE key custody port (piece 4 Q4.3 ratified) — the injected seam through
+   * which writes on `@FieldSecured` columns resolve per-record DEKs. The DAL
+   * is a leaf: the consumer implements the port (mesh-root unwrap +
+   * `<schema>.crypto_keys` store). Absent port + secured write = the write
+   * fails closed with the codified custody error, never a plaintext fallback.
+   */
+  fieldKeyCustody?: import("../crypto/field-key-custody.js").FieldKeyCustodyPort;
 }
 
 export type { TimeoutOverrideOptions } from "../types/types.js";
@@ -161,7 +170,7 @@ const DEFAULTS = {
 
 export class Dal {
   /** The resolved configuration (defaults merged with user-provided config). */
-  readonly config: Required<Pick<DalConfig, "connectionString" | "schemas" | "max" | "statementTimeoutMs" | "bulkTimeoutMs" | "connectionTimeoutMillis" | "idleTimeoutMillis" | "applicationName">> & Pick<DalConfig, "maxUses" | "sharedTables" | "repoDecorator">;
+  readonly config: Required<Pick<DalConfig, "connectionString" | "schemas" | "max" | "statementTimeoutMs" | "bulkTimeoutMs" | "connectionTimeoutMillis" | "idleTimeoutMillis" | "applicationName">> & Pick<DalConfig, "maxUses" | "sharedTables" | "repoDecorator" | "fieldKeyCustody">;
 
   private readonly pool: Pool;
   private readonly repo: Repository;
@@ -237,8 +246,8 @@ export class Dal {
 
     // 3. Construct the internal Repository backed by the pool
     this.repo =
-      this.config.repoDecorator?.(new Repository(this.pool, REPO_INTERNAL, this.config.bulkTimeoutMs)) ??
-      new Repository(this.pool, REPO_INTERNAL, this.config.bulkTimeoutMs);
+      this.config.repoDecorator?.(new Repository(this.pool, REPO_INTERNAL, this.config.bulkTimeoutMs, this.config.fieldKeyCustody)) ??
+      new Repository(this.pool, REPO_INTERNAL, this.config.bulkTimeoutMs, this.config.fieldKeyCustody);
   }
 
   // ─── Pool lifecycle ───────────────────────────────────────────────────────
@@ -667,7 +676,7 @@ export class Dal {
           // no session-default restore needed.
           await client.query(`SET LOCAL statement_timeout TO ${options.timeoutMs}`);
         }
-        const txRepo = new Repository(client, REPO_INTERNAL, this.config.bulkTimeoutMs);
+        const txRepo = new Repository(client, REPO_INTERNAL, this.config.bulkTimeoutMs, this.config.fieldKeyCustody);
         // Entity events must never precede their durable write — drafts
         // buffer on the tx-scoped repo, drain post-COMMIT through
         // `eventPort`, and die silently on ROLLBACK.

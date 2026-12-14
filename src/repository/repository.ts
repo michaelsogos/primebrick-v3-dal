@@ -78,6 +78,16 @@ import { NotFoundError, MultipleRowsError, UnknownColumnError, ValidationError, 
 import { DalErrorCodes } from "../errors/error-codes.js";
 import type { IAuditableEntity, IDeletableEntity, IClonableEntity } from "../types/entities.js";
 import { isUuidV7, newUuidV7 } from "../types/uuid.js";
+import {
+  partitionSecuredKeys,
+  sealSecuredValues,
+  writeExtRow,
+  readExtRow,
+  openSealedValues,
+  type SecuredWriteValue,
+  type SealedExtValues,
+} from "../crypto/field-write-path.js";
+import { FleSubjectRequiredError } from "../crypto/field-key-custody.js";
 import { calculateDelta, calculateDeltaWithForcedFields } from "../audit/delta-calculator.js";
 import { entityApiName } from "../entity/entity-registry.js";
 import { entityEventsEnabled, type EntityEventDraft, type EntityWriteAction } from "../entity/events.js";
@@ -472,6 +482,10 @@ export class Repository {
     private readonly db: Queryable,
     token: typeof REPO_INTERNAL,
     private readonly bulkTimeoutMs: number = 1800000,
+    /** FLE custody port (piece 4 Q4.3) — injected from DalConfig, threaded
+     *  into every tx-scoped clone of this repo. Absent means: any write
+     *  touching secured columns fails closed at write-time. */
+    readonly fleCustody?: import("../crypto/field-key-custody.js").FieldKeyCustodyPort,
   ) {
     if (token !== REPO_INTERNAL) {
       throw new ValidationError(
@@ -1504,7 +1518,7 @@ export class Repository {
     fn: (r: Repository) => Promise<T>,
   ): Promise<T> {
     const client = await (this.db as Pool).connect();
-    const txRepo = new Repository(client, REPO_INTERNAL, this.bulkTimeoutMs);
+    const txRepo = new Repository(client, REPO_INTERNAL, this.bulkTimeoutMs, this.fleCustody);
     txRepo.eventBuffer = [];
     try {
       await client.query("BEGIN");
@@ -2008,6 +2022,18 @@ export class Repository {
     const actor = (options as AuditableWriteOptions).actor;
     assertWriteActor(meta, actor);
 
+    // FLE (piece 4 ratified): a write touching secured columns changes the
+    // write topology (base + ext + key row) — it must be ONE transaction.
+    // Pool-bound repos wrap through the same lazy mini-tx mechanics as seq;
+    // tx-bound repos join the caller's tx inline. The recursion re-enters
+    // tx-bound, so the wrap fires exactly once.
+    const touchesSecured = Object.keys(row as Record<string, unknown>).some(
+      (k) => meta.columns[getColumnName(entity, k)]?.fieldSecured === true,
+    );
+    if (touchesSecured && this.poolBound()) {
+      return this.withSeqTx(options, (r) => r.add(entity as never, row as never, options as never) as Promise<TResult>);
+    }
+
     // Seq-bound columns: directives resolve to literals and omissions on
     // create allocate the field default — inside ONE transaction with the
     // INSERT (lazy mini-tx when pool-bound, the caller's tx otherwise).
@@ -2041,6 +2067,26 @@ export class Repository {
       const sqlName = getColumnName(entity, k);
       if (!meta.columns[sqlName]) {
         throw new UnknownColumnError(`add: unknown column/property ${k}`);
+      }
+    }
+
+    // FLE split (piece 4.1 ratified): secured columns NEVER enter the base
+    // INSERT — the base row physically cannot carry them. The subject must
+    // be known before sealing: uuid v7 is total applicative identity, so an
+    // omitted uuid is generated app-side here and rides the base insert.
+    const flePartition = partitionSecuredKeys(meta.columns, (k) => getColumnName(entity, k), keys, rec);
+    keys = flePartition.baseKeys;
+    const fleSecured: SecuredWriteValue[] = flePartition.secured;
+    if (fleSecured.length > 0) {
+      const uidColMeta = Object.values(meta.columns).find((c) => c.sqlName === "uuid");
+      if (!uidColMeta) {
+        throw new FleSubjectRequiredError(
+          `add: ${meta.entityClassName} declares secured fields but has no uuid column — the key subject cannot exist`,
+        );
+      }
+      if (rec[uidColMeta.propertyKey] === undefined) {
+        rec[uidColMeta.propertyKey] = newUuidV7();
+        keys = [uidColMeta.propertyKey, ...keys.filter((k) => k !== uidColMeta.propertyKey)];
       }
     }
 
@@ -2196,6 +2242,32 @@ SELECT ins.* FROM ins WHERE NOT EXISTS (SELECT 1 FROM raised)`;
 
     const insertedRecord = inserted ? remapReturningRow(inserted, ret.rowKeyToSqlName) : undefined;
 
+    // FLE ext write (piece 4 ratified): seal app-side and upsert the ext row
+    // on the SAME query channel as the base insert — when this repo is
+    // tx-bound (always, for secured writes: the wrap above guarantees it)
+    // key row + base row + ext row commit atomically. A no-op conflict
+    // insert writes nothing anywhere — consistent by construction.
+    let fleSealed: SealedExtValues | undefined;
+    if (insertedRecord && fleSecured.length > 0) {
+      const subject = String(insertedRecord["uuid"]);
+      const execute = (sql: string, params: unknown[]) =>
+        this.db.query(sql, params) as Promise<{ rows: unknown[] }>;
+      fleSealed = await sealSecuredValues({
+        schema: meta.tableSchema,
+        subject,
+        secured: fleSecured,
+        custody: this.fleCustody,
+        execute,
+      });
+      await writeExtRow({
+        schema: meta.tableSchema,
+        tableName: options.tableName ?? meta.tableName,
+        subject,
+        sealed: fleSealed,
+        execute,
+      });
+    }
+
     // Write audit if port is injected (skipped when the row was a no-op conflict)
     if (insertedRecord && auditable && options.audit && pk && actor !== undefined) {
       const entityId = auditEntityId(insertedRecord);
@@ -2203,6 +2275,15 @@ SELECT ins.* FROM ins WHERE NOT EXISTS (SELECT 1 FROM raised)`;
       // Use the full inserted record (RETURNING) as the delta source —
       // all projected columns plus internal bookkeeping (id/uuid/version).
       const delta = calculateDelta({}, insertedRecord);
+      // FLE (piece 7 ratified): the audit carries the CIPHERTEXT
+      // representation of secured writes — never plaintext, never absence:
+      // the change is evidence, and crypto-shredding kills the whole
+      // history simultaneously.
+      if (fleSealed) {
+        for (const [prop, cipher] of Object.entries(fleSealed.byPropertyKey)) {
+          delta[prop] = { old: undefined, new: cipher };
+        }
+      }
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
@@ -3176,6 +3257,28 @@ WHERE agg.n > 0`;
     const actor = (options as AuditableWriteOptions).actor;
     assertWriteActor(meta, actor);
 
+    // FLE (piece 4 Q4.1 ratified): an update touching secured columns must
+    // know the key subject BEFORE sealing — uuid in the payload identity is
+    // mandatory, matchBy alternatives stay valid only for non-secured
+    // writes. And the write is multi-table topology: ONE transaction, via
+    // the same lazy mini-tx mechanics (fires once — the recursion re-enters
+    // tx-bound).
+    const updateTouchesSecured = Object.keys(updates as Record<string, unknown>).some(
+      (k) => meta.columns[getColumnName(entity, k)]?.fieldSecured === true,
+    );
+    if (updateTouchesSecured) {
+      const subjectUuid = (updates as Record<string, unknown>)["uuid"];
+      if (typeof subjectUuid !== "string" || subjectUuid.length === 0) {
+        throw new FleSubjectRequiredError(
+          `update: ${meta.entityClassName} secured-field writes require uuid in the payload identity — ` +
+            `the per-record key subject must be known before sealing (piece 4 ratified)`,
+        );
+      }
+      if (this.poolBound()) {
+        return this.withSeqTx(options, (r) => r.update(entity as never, updates as never, options as never) as Promise<TResult>);
+      }
+    }
+
     // Seq-bound writes need atomic claim+update — pool-bound runs through
     // the lazy mini-tx; a tx-bound repo resolves inline below.
     const seqCols = this.seqBoundColumns(meta);
@@ -3222,10 +3325,24 @@ WHERE agg.n > 0`;
       }
     }
 
+    // FLE split: secured columns never enter the base SET clause — they are
+    // held aside and re-sealed into the ext row after the base update.
+    const fleUpdateSecured: SecuredWriteValue[] = [];
+    const baseUpdates: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(finalUpdates as Record<string, unknown>)) {
+      if (value === undefined) continue;
+      const sqlNameProbe = getColumnName(entity, key);
+      if (meta.columns[sqlNameProbe]?.fieldSecured === true) {
+        fleUpdateSecured.push({ propertyKey: key, sqlName: sqlNameProbe, value });
+      } else {
+        baseUpdates[key] = value;
+      }
+    }
+
     // Add user-provided updates (version already stripped by extractVersion)
     let userFieldCount = 0;
     const paramRefByProp = new Map<string, string>();
-    for (const [key, value] of Object.entries(finalUpdates)) {
+    for (const [key, value] of Object.entries(baseUpdates)) {
       if (value === undefined) continue;
       const sqlName = getColumnName(entity, key);
       const colMeta = meta.columns[sqlName];
@@ -3248,7 +3365,7 @@ WHERE agg.n > 0`;
       userFieldCount++;
     }
 
-    if (userFieldCount === 0) {
+    if (userFieldCount === 0 && fleUpdateSecured.length === 0) {
       throw new ValidationError("update: no fields to update");
     }
 
@@ -3432,6 +3549,42 @@ SELECT * FROM upd`;
     const updatedRaw = hydrateEntityRow(meta, result.rows[0] as Record<string, unknown>, ret.rowKeyToSqlName);
     const updated = remapReturningRow(updatedRaw, ret.rowKeyToSqlName);
 
+    // FLE ext write (piece 4 ratified): re-seal with the SAME row-lifetime
+    // key (resolveDek is get-or-create — never a rotation) and upsert the
+    // ext row on the same tx channel. The old ciphertexts are captured for
+    // the audit delta when auditing is in play — ciphertext→ciphertext,
+    // plaintext never exists here.
+    let fleUpdateSealed: SealedExtValues | undefined;
+    let fleUpdateOldCiphers: Record<string, string | null> | undefined;
+    if (fleUpdateSecured.length > 0) {
+      const subject = String((updates as Record<string, unknown>)["uuid"]);
+      const execute = (sql: string, params: unknown[]) =>
+        this.db.query(sql, params) as Promise<{ rows: unknown[] }>;
+      if (auditable && options.audit) {
+        fleUpdateOldCiphers = await readExtRow({
+          schema: meta.tableSchema,
+          tableName: meta.tableName,
+          subject,
+          securedSqlNames: fleUpdateSecured.map((s) => s.sqlName),
+          execute,
+        });
+      }
+      fleUpdateSealed = await sealSecuredValues({
+        schema: meta.tableSchema,
+        subject,
+        secured: fleUpdateSecured,
+        custody: this.fleCustody,
+        execute,
+      });
+      await writeExtRow({
+        schema: meta.tableSchema,
+        tableName: meta.tableName,
+        subject,
+        sealed: fleUpdateSealed,
+        execute,
+      });
+    }
+
     // Write audit log (fire-and-forget)
     if (auditable && options.audit && actor !== undefined && oldRecord) {
       const entityId = auditEntityId(updated, oldRecord);
@@ -3448,6 +3601,17 @@ SELECT * FROM upd`;
         { ...oldRecord, ...updated },
         forcedFields,
       );
+      // FLE (piece 7 ratified): secured changes surface in the audit as
+      // ciphertext→ciphertext — the change is evidence, plaintext never
+      // exists here, shredding kills the whole history simultaneously.
+      if (fleUpdateSealed) {
+        for (const entry of fleUpdateSecured) {
+          delta[entry.propertyKey] = {
+            old: fleUpdateOldCiphers?.[entry.sqlName] ?? undefined,
+            new: fleUpdateSealed.bySqlName[entry.sqlName],
+          };
+        }
+      }
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
@@ -3955,12 +4119,17 @@ SELECT * FROM w`;
     const table = getQualifiedTableName(entity);
     const actor = options.actor;
 
+    // FLE (piece 4.6 ratified): cloning a secured entity means open-source
+    // + re-seal under the clone's own fresh key — multi-table topology in
+    // ONE transaction, via the same lazy mini-tx mechanics.
+    const cloneTouchesSecured = Object.values(meta.columns).some((c) => c.fieldSecured === true);
+
     // Seq-bound columns are @Unique — skipped by the copy loop below — so
     // the clone ALLOCATES a fresh value per bound column (a clone never
     // shares the source's unique code). Claim + INSERT share one tx.
     const seqCols = this.seqBoundColumns(meta);
-    if (seqCols.length > 0) {
-      if (actor === undefined) {
+    if (seqCols.length > 0 || cloneTouchesSecured) {
+      if (seqCols.length > 0 && actor === undefined) {
         throw new ValidationError(
           `clone: seq-bound write on ${meta.entityClassName} requires options.actor — the counter claim is audited`,
         );
@@ -3994,6 +4163,11 @@ SELECT * FROM w`;
 
       // Skip excluded fields: PK, unique, clone-tracking
       if (colMeta.isKey || colMeta.isUnique || colMeta.isClone) continue;
+
+      // FLE: secured columns never live in the base table — copying them
+      // here would break the INSERT and leak topology. They are re-sealed
+      // into the clone's ext row below, never verbatim-copied.
+      if (colMeta.fieldSecured === true) continue;
 
       // Reset audit fields
       if (colMeta.isAuditable) {
@@ -4071,8 +4245,58 @@ SELECT * FROM w`;
     // Audit the clone as `CLONE` (fire-and-forget) — full-row delta like
     // INSERT, plus `cloned_from` already carries the source uuid.
     const insertedRow = hydrateEntityRow(meta, insertResult.rows[0] as Record<string, unknown>, ret.rowKeyToSqlName);
+
+    // FLE clone re-seal (piece 2/4.6 ratified — clone = re-seal, never a
+    // ciphertext copy): open the source ext row with the SOURCE subject key,
+    // re-seal the plaintext under the CLONE's own fresh key, write the
+    // clone's ext row — all in this same transaction.
+    let fleCloneSealed: SealedExtValues | undefined;
+    const fleCloneSecuredCols = Object.values(meta.columns).filter((c) => c.fieldSecured === true);
+    if (cloneTouchesSecured && fleCloneSecuredCols.length > 0) {
+      const execute = (sql: string, params: unknown[]) =>
+        this.db.query(sql, params) as Promise<{ rows: unknown[] }>;
+      const securedSqlNames = fleCloneSecuredCols.map((c) => c.sqlName);
+      const sourceCiphers = await readExtRow({
+        schema: meta.tableSchema,
+        tableName: meta.tableName,
+        subject: sourceUuid,
+        securedSqlNames,
+        execute,
+      });
+      const sourceDek = this.fleCustody
+        ? await this.fleCustody.resolveDek({ schema: meta.tableSchema, subject: sourceUuid, execute })
+        : undefined;
+      const opened = sourceDek ? openSealedValues(sourceDek, sourceCiphers) : {};
+      const cloneSecured: SecuredWriteValue[] = fleCloneSecuredCols.map((c) => ({
+        propertyKey: c.propertyKey,
+        sqlName: c.sqlName,
+        value: opened[c.sqlName] ?? null,
+      }));
+      fleCloneSealed = await sealSecuredValues({
+        schema: meta.tableSchema,
+        subject: newUuid,
+        secured: cloneSecured,
+        custody: this.fleCustody,
+        execute,
+      });
+      await writeExtRow({
+        schema: meta.tableSchema,
+        tableName: meta.tableName,
+        subject: newUuid,
+        sealed: fleCloneSealed,
+        execute,
+      });
+    }
+
     if (options.audit && actor !== undefined) {
       const delta = calculateDelta({}, insertedRow);
+      // FLE (piece 7): the clone's secured values surface as ciphertext in
+      // the audit — re-sealed representation, never plaintext.
+      if (fleCloneSealed) {
+        for (const [prop, cipher] of Object.entries(fleCloneSealed.byPropertyKey)) {
+          delta[prop] = { old: undefined, new: cipher };
+        }
+      }
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,

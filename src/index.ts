@@ -406,3 +406,10 @@ export {
   type EntityColumnTypeHints,
   type EntityTypeWarning,
 } from "./meta/entity-ts-to-pg.js";
+
+// ─── FLE custody write-path (feature-field-security-fle, piece 4) ────────────
+// The port is the injection seam (Q4.3 ratified): the consumer implements it
+// (sdk mesh DEK custody), the DAL stays a leaf.
+export type { FieldKeyCustodyPort } from "./crypto/field-key-custody.js";
+export { FleCustodyNotConfiguredError, FleSubjectRequiredError } from "./crypto/field-key-custody.js";
+export { sealFieldValue, openFieldValue } from "./crypto/field-seal.js";
