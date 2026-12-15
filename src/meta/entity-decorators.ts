@@ -1777,6 +1777,10 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
       usePostgresIdentity: false,
       nullable: true,
       writeOnce: true,
+      // The system-derived declaration carries no source annotation — the
+      // canonical semantic channel pins the type instead: `instant` resolves
+      // timestamptz in both the runtime cascade and the schema pipeline.
+      jsType: "instant",
     };
   }
 

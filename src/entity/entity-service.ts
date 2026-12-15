@@ -682,8 +682,11 @@ function toDto<T>(row: T): T {
 
 function projectAllExceptSurrogateId(entity: EntityClass): FieldProjector[] {
   const meta = getEntityPersistenceMeta(entity);
+  // FLE physical invariant: `@FieldSecured` columns never live in the base
+  // table — projecting them against it is impossible by construction. The
+  // read path (M4) will serve them app-side; here they are simply absent.
   return Object.values(meta.columns)
-    .filter((c) => !(c.isKey && c.sqlName === "id"))
+    .filter((c) => !(c.isKey && c.sqlName === "id") && c.fieldSecured !== true)
     .map((c) => Project.field(field(entity, c.propertyKey as never)));
 }
 

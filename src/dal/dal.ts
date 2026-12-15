@@ -194,6 +194,7 @@ export class Dal {
       maxUses: config.maxUses,
       sharedTables: config.sharedTables,
       applicationName: config.applicationName ?? DEFAULTS.applicationName,
+      fieldKeyCustody: config.fieldKeyCustody,
     };
 
     // 1. Register type parsers (idempotent, once per process)
