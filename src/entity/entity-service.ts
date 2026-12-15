@@ -973,11 +973,51 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
   const selfRef = `"${meta.tableSchema}"."${meta.tableName}"`;
   function projectRead(): FieldProjector[] {
     const fields = projectAllExceptSurrogateId(cfg.entity) as unknown as FieldProjector[];
+    // FLE read-path (piece 5 ratified): reads DO project secured columns —
+    // the query-builder routes them to the ext join alias automatically, so
+    // rows come back ciphertext-shaped and decryptSecuredRows opens them at
+    // this edge, after the cache boundary. Write projections stay base-only
+    // (projectAllExceptSurrogateId is shared and correct there).
+    for (const c of Object.values(meta.columns)) {
+      if (c.fieldSecured === true) {
+        fields.push(Project.field(field(cfg.entity, c.propertyKey as never)) as unknown as FieldProjector);
+      }
+    }
     for (const c of Object.values(meta.calculated)) {
       fields.push({ kind: "expr", expr: c.expr.replaceAll("{self}", selfRef), alias: c.sqlName });
     }
     return fields;
   }
+
+  /** FLE decrypt edge (piece 5 ratified) — the ONE transition point where
+   *  ciphertext becomes plaintext: transparent, role-independent, after the
+   *  cache boundary. Rows without ciphertext pass through at zero cost. */
+  const decryptSecuredRows = async (rows: Array<Record<string, unknown>>): Promise<void> => {
+    if (rows.length === 0) return;
+    const securedPropKeys = Object.values(meta.columns)
+      .filter((c) => c.fieldSecured === true)
+      .map((c) => c.propertyKey);
+    if (securedPropKeys.length === 0) return;
+    const active = repo as import("../repository/repository.js").Repository;
+    const ports = active.fleDecryptPorts?.();
+    const hasCipher = rows.some((r) =>
+      securedPropKeys.some((k) => typeof r[k] === "string" && (r[k] as string).startsWith("enc:v1:")),
+    );
+    if (!hasCipher) return;
+    if (!ports) {
+      throw new Error(
+        `FLE read-path: ${meta.entityClassName} rows carry ciphertext but no custody port is configured — ciphertext must never reach the wire`,
+      );
+    }
+    const { openRowsSecuredInPlace } = await import("../crypto/field-read-path.js");
+    await openRowsSecuredInPlace({
+      schema: meta.tableSchema,
+      rows,
+      securedPropKeys,
+      custody: ports.custody,
+      execute: ports.execute,
+    });
+  };
 
   function buildListFilters(q: EntityListQuery): FilterExpr[] {
     const filters: FilterExpr[] = [];
@@ -1077,7 +1117,9 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     const joins = joinsFor();
     if (aggregates.length === 0 && !hasCalculated) {
       return {
-        fields: projectAllExceptSurrogateId(cfg.entity) as unknown as FieldProjector[],
+        // FLE read-path: the list projection is the READ projection —
+        // secured columns ride the ext join, decrypted at this edge.
+        fields: projectRead(),
         joins,
       };
     }
@@ -1194,6 +1236,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         }
       }
 
+      await decryptSecuredRows(result.entities as unknown as Array<Record<string, unknown>>);
       return {
         rows: result.entities.map((r) => toDto(r)),
         page,
@@ -1229,6 +1272,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         if (options?.throwIfNotFound === false) return null;
         throw new NotFoundError(`The requested ${meta.entityClassName} could not be found`);
       }
+      await decryptSecuredRows([row as unknown as Record<string, unknown>]);
       return toDto(row);
     }) as EntityService<TEntity>["get"],
 

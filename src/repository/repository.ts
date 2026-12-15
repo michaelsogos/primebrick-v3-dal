@@ -629,6 +629,23 @@ export class Repository {
     }
   }
 
+  /**
+   * FLE read-path ports (piece 5) — the entity-service decrypt edge resolves
+   * per-subject DEKs through the same custody port the write path uses, on
+   * the plain pool read channel (reads need no tx). Internal surface for
+   * dal-pg entity-service; undefined when no custody is configured.
+   */
+  fleDecryptPorts():
+    | { custody: import("../crypto/field-key-custody.js").FieldKeyCustodyPort; execute: (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }> }
+    | undefined {
+    if (!this.fleCustody) return undefined;
+    const custody = this.fleCustody;
+    return {
+      custody,
+      execute: (sql: string, params: unknown[]) => this.db.query(sql, params) as Promise<{ rows: unknown[] }>,
+    };
+  }
+
   /** Rollback for bulk transactions — release stays in the caller's finally. */
   private async bulkAbort(client: PoolClient): Promise<void> {
     await client.query("ROLLBACK").catch(() => {});

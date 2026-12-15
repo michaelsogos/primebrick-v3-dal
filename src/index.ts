@@ -200,6 +200,7 @@ export {
   SequenceNotFoundError,
   MultipleRowsError,
   UnknownColumnError,
+  FleSecuredQueryError,
   ValidationError,
   MissingVersionError,
   RecordVanishedError,
