@@ -104,7 +104,7 @@ describe("anonymized_at — auto-derived, impossible to forget (piece 7.5)", () 
     const meta = getEntityPersistenceMeta(FseSecuredEntity);
     const col = meta.columns.anonymized_at;
     expect(col, "derived column present").toBeTruthy();
-    expect(col.writeOnce).toBe(true);
+    expect(col.writeMode).toBe("once");
   });
 
   it("an entity without @FieldSecured has no anonymized_at", () => {

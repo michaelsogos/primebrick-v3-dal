@@ -8,7 +8,6 @@ import {
   AuditableField,
   DeletableField,
   IanaOf,
-  WriteOnce,
   AuditableFieldType,
   DeletableFieldType,
   type UUID,
@@ -16,8 +15,8 @@ import {
 
 /**
  * Write-once test entity — mirrors the CRM onboarding pair contract:
- * `onboarding_at` + `onboarding_time_zone` are `@WriteOnce` (settable while
- * empty, frozen once set), the zone binds the instant via `@IanaOf`.
+ * `onboarding_at` + `onboarding_time_zone` are writeMode:"once" (settable
+ * while empty, frozen once set), the zone binds the instant via `@IanaOf`.
  * Used by the repository write-once freeze tests.
  */
 @Entity("dal_test_write_once")
@@ -31,13 +30,11 @@ export class WriteOnceTestEntity {
   @Column({ pgType: "varchar", length: 255, nullable: true })
   label?: string;
 
-  @WriteOnce()
-  @Column({ nullable: true, jsType: "instant" })
+  @Column({ nullable: true, jsType: "instant", writeMode: "once" })
   onboarding_at?: Date;
 
   @IanaOf("onboarding_at")
-  @WriteOnce()
-  @Column({ pgType: "varchar", length: 100, nullable: true })
+  @Column({ pgType: "varchar", length: 100, nullable: true, writeMode: "once" })
   onboarding_time_zone?: string;
 
   @AuditableField(AuditableFieldType.CREATED_AT)

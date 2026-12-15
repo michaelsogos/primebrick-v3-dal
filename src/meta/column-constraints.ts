@@ -218,9 +218,11 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
             : {}),
         }}
         : {}),
-      // `@WriteOnce` — the lifecycle is a class fact like `managed`/
-      // `system_generated`: served `write_once` derives, never authored.
-      ...(phys.writeOnce === true ? { write_once: true as const } : {}),
+      // writeMode — the lifecycle is a class fact like `managed`/
+      // `system_generated`: served `write_once`/`write_only` derive, never
+      // authored. `"only"` is write-never-read (arch-object-storage lane).
+      ...(phys.writeMode === "once" ? { write_once: true as const } : {}),
+      ...(phys.writeMode === "only" ? { write_only: true as const } : {}),
       // `@ReasonOf` — the binding owns the column's whole served shape:
       // badge rendering of the stored label_key (translated via i18n),
       // write-once lifecycle, hidden-by-default but toggleable, and
@@ -717,19 +719,27 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
             `@ReasonOf derives type:"badge" — the column renders the stored label_key; drop or fix the authored type`,
         );
       }
-      // ── @WriteOnce — the lifecycle is a class fact: authored `write_once`
-      //    is always drift. Composition: `immutable` is strictly stronger
-      //    (frozen after create even when empty), so declaring both is
-      //    contradictory intent — rejected.                               */
+      // ── writeMode — the lifecycles are class facts: authored
+      //    `write_once`/`write_only` is always drift. Composition:
+      //    `immutable` is strictly stronger than write-once (frozen after
+      //    create even when empty), so declaring both is contradictory
+      //    intent — rejected (writeMode:"only" composes instead: immutable
+      //    frozen-after-create + never-read is the coherent 2x2 corner).  */
       if (col.write_once !== undefined) {
         throw new Error(
           `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors write_once — ` +
-            `the lifecycle derives from the entity class (@WriteOnce); never declared by hand`,
+            `the lifecycle derives from the entity class (@Column writeMode); never declared by hand`,
         );
       }
-      if (phys.writeOnce === true && col.immutable !== undefined) {
+      if (col.write_only !== undefined) {
         throw new Error(
-          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors immutable on a @WriteOnce column — ` +
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors write_only — ` +
+            `the lifecycle derives from the entity class (@Column writeMode); never declared by hand`,
+        );
+      }
+      if (phys.writeMode === "once" && col.immutable !== undefined) {
+        throw new Error(
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors immutable on a writeMode:"once" column — ` +
             `immutable is strictly stronger (frozen after create even when empty); the lifecycles contradict — pick one`,
         );
       }

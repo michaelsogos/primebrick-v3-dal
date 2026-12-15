@@ -637,6 +637,24 @@ The write-path found secured columns but no custody port was injected
 |-----------|------|-------------|
 | message | `string` |  |
 
+### `FleSecuredQueryError`
+
+FLE read-path — a filter/sort/reference touches a `@FieldSecured` column
+ through the SQL query plane. Secured columns are never queryable via SQL
+ (random-iv ciphertext is equality-useless); the RAM query index (piece 6)
+ is the only query plane. Fail-fast typed error — never a silent-ignore,
+ never the raw SQL error of a missing base column.
+
+| Property | Type | Description |
+|----------|------|-------------|
+| code | `"FLE_SECURED_QUERY"` |  |
+
+#### `FleSecuredQueryError(message)`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| message | `string` |  |
+
 ### `FleSubjectRequiredError`
 
 The write-path was asked to touch secured columns without the row
@@ -817,6 +835,13 @@ means "the row existed when you read it but is now gone".
 | fleCustody | `FieldKeyCustodyPort` | FLE custody port (piece 4 Q4.3) — injected from DalConfig, threaded
  into every tx-scoped clone of this repo. Absent means: any write
  touching secured columns fails closed at write-time. |
+
+#### `Repository.fleDecryptPorts(): { custody: FieldKeyCustodyPort; execute: (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }> } \| undefined`
+
+FLE read-path ports (piece 5) — the entity-service decrypt edge resolves
+per-subject DEKs through the same custody port the write path uses, on
+the plain pool read channel (reads need no tx). Internal surface for
+dal-pg entity-service; undefined when no custody is configured.
 
 #### `Repository.findById(entity, id, options): Promise<TResult \| null>`
 
@@ -1732,7 +1757,7 @@ columns the auditable join needs are projected here.
 
 ### `ValidationError`
 
-Thrown when a validation check fails (e.g. empty updates object, missing actor).
+Generic DAL error with a stable `code` field.
 
 | Property | Type | Description |
 |----------|------|-------------|
@@ -3279,7 +3304,24 @@ COLUMN (`MetaColumn.options_source`), never on a form placement:
 the same contract feeds forms, list filters and docs generation.
 Closed union on purpose — an unknown source is a construction error.
 
-**Type:** `"census.emits" \| "census.callables" \| "audit.actors" \| "system.roles" \| "iana.tzones"`
+ENTITY-BACKED CLIENT DICTIONARY shape — `{entity, value_field, label_field?}`:
+the options are the DISTINCT values of `value_field` across the rows of
+the served entity `entity`, resolved CLIENT-side (the complete dict-sized
+vocabulary is fetched once and cached — never server-paged). Distinct
+semantics are intrinsic: a vocabulary of duplicated values is a
+non-information. `label_field` overrides the option label with another
+source-row column; absent, the label IS the value itself (self-describing
+— the truthful presentation of natural-key vocabularies like `dtype`).
+Unlike `type:"ref"` (server-paged, `/list`-filtered — the shape for large
+vocabularies), this shape declares a CLIENT-COMPLETE vocabulary: when the
+column also carries `depends_on.filter_field`, the scoping filter applies
+client-side over the cached rows — zero refetch on pivot change — with
+the same governed cascade semantics (disabled-until-pivot,
+reset-on-pivot-change, auto-select when exactly one scoped option
+survives). First consumer: `ai_cerebellum.dtype` scoped by
+`ai_cerebellum.model_id` over the `ai_model` catalog.
+
+**Type:** `"census.emits" \| "census.callables" \| "audit.actors" \| "system.roles" \| "iana.tzones" \| { entity: string; value_field: string; label_field: string }`
 
 ### `MetaColumnType`
 
@@ -6039,6 +6081,15 @@ drop) — i.e. no unapplied entity intent remains.
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | v | `unknown` |  |
+
+### `isEntityBackedOptionsSource(source): source is { entity: string; value_field: string; label_field: string }`
+
+Type guard — the entity-backed client-dictionary member of
+ MetaColumnOptionsSource (object shape vs the string literals).
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| source | `MetaColumnOptionsSource \| undefined` |  |
 
 ### `isEntityClass(value): value is EntityClass`
 

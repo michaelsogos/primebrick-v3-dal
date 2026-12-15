@@ -384,6 +384,29 @@ function assertWriteActor(meta: ReturnType<typeof getEntityPersistenceMeta>, act
  * object unless the caller explicitly projected them.
  */
 /** @internal — shared with the deferred-transaction finalizer (same projection semantics as direct exec). */
+/** writeMode:"only" audit funnel (arch-object-storage lane, ratified):
+ *  the change is evidence — the key stays in the delta as fact-of-change —
+ *  but the VALUES never persist at-rest, not even ciphertext: no legitimate
+ *  reader will ever exist for a never-readable column, so preserving any
+ *  representation is pure risk surface. `touchedProps` carries the payload
+ *  propertyKeys the write actually wrote: keys the RETURNING exclusion
+ *  removed from the row-derived delta are re-added as bare facts. */
+function applyWriteOnlyAuditDelta(
+  meta: EntityPersistenceMeta,
+  delta: Record<string, { old: unknown; new: unknown }>,
+  touchedProps: readonly string[],
+): void {
+  const onlyCols = Object.values(meta.columns).filter((c) => c.writeMode === "only");
+  for (const c of onlyCols) {
+    for (const key of new Set([c.propertyKey, c.sqlName])) {
+      if (key in delta) delta[key] = { old: undefined, new: undefined };
+    }
+    if (touchedProps.includes(c.propertyKey) && !(c.propertyKey in delta)) {
+      delta[c.propertyKey] = { old: undefined, new: undefined };
+    }
+  }
+}
+
 export function buildReturningClause(
   entity: EntityClass,
   fields?: FieldProjector[] | null,
@@ -430,6 +453,9 @@ export function buildReturningClause(
     // table — RETURNING cannot reference them (piece 4 write-path split).
     const stripPk = pk !== null && hasSurrogateId(meta);
     for (const c of physicalBaseColumns(meta)) {
+      // writeMode:"only" — the write echo is a wire-shaped response, never
+      // a read channel: the column is written but never returned.
+      if (c.writeMode === "only") continue;
       const isPk = stripPk && c.sqlName === pk!.sqlName;
       emit(c.sqlName, c.propertyKey, !isPk);
     }
@@ -2304,6 +2330,7 @@ SELECT ins.* FROM ins WHERE NOT EXISTS (SELECT 1 FROM raised)`;
           delta[prop] = { old: undefined, new: cipher };
         }
       }
+      applyWriteOnlyAuditDelta(meta, delta, Object.keys(row as Record<string, unknown>));
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
@@ -3479,7 +3506,7 @@ WHERE agg.n > 0`;
     // audit-conditional fetch, or the freeze would depend on audit wiring.
     const writeOnceTouched = Object.values(meta.columns).filter(
       (c) =>
-        c.writeOnce === true &&
+        c.writeMode === "once" &&
         (finalUpdates as Record<string, unknown>)[c.propertyKey] !== undefined,
     );
 
@@ -3701,6 +3728,7 @@ SELECT * FROM upd`;
           };
         }
       }
+      applyWriteOnlyAuditDelta(meta, delta, Object.keys(finalUpdates as Record<string, unknown>));
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
@@ -4148,6 +4176,7 @@ SELECT * FROM w`;
         const oldVal = typeof val === "bigint" ? Number(val) : val;
         delta[key] = { old: oldVal, new: null };
       }
+      applyWriteOnlyAuditDelta(meta, delta, []);
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
@@ -4386,6 +4415,13 @@ SELECT * FROM w`;
           delta[prop] = { old: undefined, new: cipher };
         }
       }
+      applyWriteOnlyAuditDelta(
+        meta,
+        delta,
+        Object.values(meta.columns)
+          .filter((c) => c.writeMode === "only" && c.sqlName in clonedRecord)
+          .map((c) => c.propertyKey),
+      );
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
@@ -5746,7 +5782,7 @@ WHERE agg.n > 0`;
       // Zero cost when no write-once column rides the set. Columns derive
       // from the persistence meta — never hand-authored per entity.
       const writeOnceSqlNames = Object.values(meta.columns)
-        .filter((c) => c.writeOnce === true && updateKeys.includes(c.propertyKey))
+        .filter((c) => c.writeMode === "once" && updateKeys.includes(c.propertyKey))
         .map((c) => c.sqlName);
       if (writeOnceSqlNames.length > 0) {
         await client.query(

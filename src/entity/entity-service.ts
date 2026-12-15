@@ -685,8 +685,13 @@ function projectAllExceptSurrogateId(entity: EntityClass): FieldProjector[] {
   // FLE physical invariant: `@FieldSecured` columns never live in the base
   // table — projecting them against it is impossible by construction. The
   // read path (M4) will serve them app-side; here they are simply absent.
+  // writeMode:"only" (arch-object-storage lane, ratified): the column is
+  // write-never-read — excluded from EVERY projection this shared builder
+  // feeds (read paths AND write echoes), so PG never returns it on generic
+  // paths and no downstream strip logic is ever load-bearing for it. The
+  // only escape is explicit code-authored svc.find/query projections.
   return Object.values(meta.columns)
-    .filter((c) => !(c.isKey && c.sqlName === "id") && c.fieldSecured !== true)
+    .filter((c) => !(c.isKey && c.sqlName === "id") && c.fieldSecured !== true && c.writeMode !== "only")
     .map((c) => Project.field(field(entity, c.propertyKey as never)));
 }
 
@@ -979,7 +984,9 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     // this edge, after the cache boundary. Write projections stay base-only
     // (projectAllExceptSurrogateId is shared and correct there).
     for (const c of Object.values(meta.columns)) {
-      if (c.fieldSecured === true) {
+      // writeMode:"only" wins over the secured re-add: never-read is the
+      // stronger lifecycle — the ext join must never carry it either.
+      if (c.fieldSecured === true && c.writeMode !== "only") {
         fields.push(Project.field(field(cfg.entity, c.propertyKey as never)) as unknown as FieldProjector);
       }
     }
@@ -1017,6 +1024,52 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       custody: ports.custody,
       execute: ports.execute,
     });
+  };
+
+  /** FLE decrypt edge for the audit read chain — same piece-5 shape as
+   *  decryptSecuredRows, delta-aware: the write-time delta of a secured
+   *  column carries ciphertext and it opens here ONCE, role-independent,
+   *  before the router-level wire guard strips per-viewer. Undecryptable
+   *  values (shredded DEK — erased — or tampered ciphertext) collapse the
+   *  change object to physical absence: ciphertext NEVER travels downstream
+   *  in any circumstance, and one shredded key must never break the whole
+   *  history page. */
+  const decryptAuditSecuredDeltas = async (subject: string, deltas: Array<Record<string, unknown>>): Promise<void> => {
+    const securedPropKeys = Object.values(meta.columns)
+      .filter((c) => c.fieldSecured === true)
+      .map((c) => c.propertyKey);
+    if (securedPropKeys.length === 0 || deltas.length === 0) return;
+    const ENC = "enc:v1:";
+    const carriesCipher = (change: unknown): boolean => {
+      if (typeof change !== "object" || change === null) return false;
+      const obj = change as Record<string, unknown>;
+      return ["new", "old"].some((vk) => typeof obj[vk] === "string" && (obj[vk] as string).startsWith(ENC));
+    };
+    if (!deltas.some((d) => securedPropKeys.some((k) => carriesCipher(d[k])))) return;
+    const active = repo as import("../repository/repository.js").Repository;
+    const ports = active.fleDecryptPorts?.();
+    if (!ports) {
+      throw new Error(
+        `FLE audit read-path: ${meta.entityClassName} deltas carry ciphertext but no custody port is configured — ciphertext must never reach the wire`,
+      );
+    }
+    const dek = await ports.custody.resolveDek({ schema: meta.tableSchema, subject, execute: ports.execute });
+    const { openFieldValue } = await import("../crypto/field-seal.js");
+    for (const delta of deltas) {
+      for (const key of securedPropKeys) {
+        const change = delta[key];
+        if (!carriesCipher(change)) continue;
+        const obj = change as Record<string, unknown>;
+        try {
+          for (const vk of ["new", "old"] as const) {
+            const v = obj[vk];
+            if (typeof v === "string" && v.startsWith(ENC)) obj[vk] = openFieldValue(dek, v);
+          }
+        } catch {
+          delta[key] = {};
+        }
+      }
+    }
   };
 
   function buildListFilters(q: EntityListQuery): FilterExpr[] {
@@ -1497,6 +1550,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         cfg.entity,
         r.data.map((row) => row.delta),
       );
+      await decryptAuditSecuredDeltas(uuid, enrichedDeltas);
       return {
         ...r,
         data: r.data.map((row, i) => ({
