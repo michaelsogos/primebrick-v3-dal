@@ -4353,6 +4353,62 @@ SELECT * FROM w`;
   ): Promise<BulkResult> {
     if (rows.length === 0) return { received: 0, affected: 0 };
     const meta = getEntityPersistenceMeta(entity);
+
+    // FLE bulk interception (piece 4 ratified): crypto app-side BEFORE rows
+    // enter the temp-table machinery. Wrapper recursion — the stripped rows
+    // re-enter this method and fall through to the base path, so the set-based
+    // atomicity machinery is reused untouched and the whole op rides ONE tx.
+    const fleSecuredCols = Object.values(meta.columns).filter((c) => c.fieldSecured);
+    const rowSecured = (row: Record<string, unknown>): boolean =>
+      Object.keys(row).some((k) => meta.columns[getColumnName(entity, k)]?.fieldSecured && row[k] !== undefined);
+    if (fleSecuredCols.length > 0 && rows.some((r) => rowSecured(r as Record<string, unknown>))) {
+      if (this.poolBound()) {
+        return this.withSeqTx(options, (r) => r.addMany(entity as never, rows as never, options as never));
+      }
+      const uidColMeta = Object.values(meta.columns).find((c) => c.sqlName === "uuid");
+      if (!uidColMeta) {
+        throw new FleSubjectRequiredError(
+          `addMany: ${meta.entityClassName} declares secured fields but has no uuid column — the key subject cannot exist`,
+        );
+      }
+      const schema = meta.tableSchema;
+      const execute = (sql: string, params: unknown[]) =>
+        this.db.query(sql, params) as Promise<{ rows: unknown[] }>;
+      const splits = rows.map((row) => {
+        const rec = { ...(row as Record<string, unknown>) };
+        if (rec[uidColMeta.propertyKey] === undefined) {
+          rec[uidColMeta.propertyKey] = newUuidV7();
+        }
+        const keys = Object.keys(rec).filter((k) => rec[k] !== undefined);
+        const partition = partitionSecuredKeys(meta.columns, (k) => getColumnName(entity, k), keys, rec);
+        const base: Record<string, unknown> = {};
+        for (const k of Object.keys(rec)) {
+          const sql = getColumnName(entity, k);
+          if (!meta.columns[sql]?.fieldSecured) base[k] = rec[k];
+        }
+        return { base, secured: partition.secured, subject: String(rec[uidColMeta.propertyKey]) };
+      });
+      const result = await this.addMany(entity as never, splits.map((x) => x.base) as never, options as never);
+      for (const x of splits) {
+        if (x.secured.length === 0) continue;
+        const sealed = await sealSecuredValues({
+          schema,
+          subject: x.subject,
+          secured: x.secured,
+          custody: this.fleCustody,
+          execute,
+        });
+        await writeExtRow({
+          schema,
+          tableName: options.tableName ?? meta.tableName,
+          subject: x.subject,
+          sealed,
+          execute,
+        });
+      }
+      return result;
+    }
+
     const table = options.tableName
       ? `${quoteIdent(meta.tableSchema)}.${quoteIdent(options.tableName)}`
       : getQualifiedTableName(entity);
@@ -5325,6 +5381,69 @@ WHERE agg.n > 0`;
   ): Promise<BulkResult> {
     if (updates.length === 0) return { received: 0, affected: 0 };
     const meta = getEntityPersistenceMeta(entity);
+
+    // FLE bulk interception (piece 4 ratified): same wrapper recursion as
+    // addMany — secured values are sealed per-row app-side and upserted into
+    // the ext table inside the op transaction; updateMany REQUIRES uuid on
+    // every row carrying secured values (no identity, no key subject).
+    const fleSecuredColsU = Object.values(meta.columns).filter((c) => c.fieldSecured);
+    const rowSecuredU = (row: Record<string, unknown>): boolean =>
+      Object.keys(row).some((k) => meta.columns[getColumnName(entity, k)]?.fieldSecured && row[k] !== undefined);
+    if (fleSecuredColsU.length > 0 && updates.some((r) => rowSecuredU(r as Record<string, unknown>))) {
+      if (this.poolBound()) {
+        return this.withSeqTx(options, (r) => r.updateMany(entity as never, updates as never, options as never));
+      }
+      const uidPropU = Object.values(meta.columns).find((c) => c.sqlName === "uuid")?.propertyKey ?? "uuid";
+      const schemaU = meta.tableSchema;
+      const executeU = (sql: string, params: unknown[]) =>
+        this.db.query(sql, params) as Promise<{ rows: unknown[] }>;
+      const splitsU = updates.map((row) => {
+        const rec = { ...(row as Record<string, unknown>) };
+        if (!rowSecuredU(rec)) return { base: rec, secured: [] as SecuredWriteValue[], subject: "" };
+        if (rec[uidPropU] === undefined) {
+          throw new FleSubjectRequiredError(
+            `updateMany: secured write on ${meta.entityClassName} requires uuid identity in every row — the key subject cannot be derived`,
+          );
+        }
+        const keysU = Object.keys(rec).filter((k) => rec[k] !== undefined);
+        const partition = partitionSecuredKeys(meta.columns, (k) => getColumnName(entity, k), keysU, rec);
+        const base: Record<string, unknown> = {};
+        for (const k of Object.keys(rec)) {
+          const sqlN = getColumnName(entity, k);
+          if (!meta.columns[sqlN]?.fieldSecured) base[k] = rec[k];
+        }
+        return { base, secured: partition.secured, subject: String(rec[uidPropU]) };
+      });
+      // Rows updating ONLY secured fields have no base work — the base
+      // updateMany would correctly reject them ("no columns to update"),
+      // but the ext reseal must still happen. Partition and recurse only
+      // on rows with real base columns.
+      const withBaseWork = splitsU.filter((x) =>
+        Object.keys(x.base).some((k) => k !== "uuid" && k !== "version" && k !== "id"),
+      );
+      const resultU = withBaseWork.length > 0
+        ? await this.updateMany(entity as never, withBaseWork.map((x) => x.base) as never, options as never)
+        : { received: updates.length, affected: 0 };
+      for (const x of splitsU) {
+        if (x.secured.length === 0) continue;
+        const sealed = await sealSecuredValues({
+          schema: schemaU,
+          subject: x.subject,
+          secured: x.secured,
+          custody: this.fleCustody,
+          execute: executeU,
+        });
+        await writeExtRow({
+          schema: schemaU,
+          tableName: options.tableName ?? meta.tableName,
+          subject: x.subject,
+          sealed,
+          execute: executeU,
+        });
+      }
+      return resultU;
+    }
+
     const table = getQualifiedTableName(entity);
     const matchCols = this.resolveBulkMatchColumns(
       meta,

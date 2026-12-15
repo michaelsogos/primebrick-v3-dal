@@ -201,3 +201,97 @@ describe("Repository — FLE write-path custody physics (FleTestEntity)", () => 
     expect(ext.rows[0].secret_email).toBeNull();
   });
 });
+
+describe("Repository — FLE bulk write-path (addMany/updateMany)", () => {
+  let pool: Pool;
+  let custody: ReturnType<typeof fakeCustody>;
+  let repo: Repository;
+
+  beforeAll(async () => {
+    pool = getTestPool();
+    custody = fakeCustody();
+    repo = new Repository(pool, REPO_INTERNAL, 1800000, custody);
+  });
+
+  beforeEach(async () => {
+    await pool.query("TRUNCATE dal_test_fle, dal_test_fle_pii, public.crypto_keys RESTART IDENTITY CASCADE");
+    custody.calls.length = 0;
+    custody.deks.clear();
+  });
+
+  it("addMany: every row sealed per-subject, ext rows written, base never carries secured", async () => {
+    const result = await repo.addMany(
+      FleTestEntity,
+      [
+        { name: "bulk1", secret_email: "b1@example.test" },
+        { name: "bulk2", secret_email: "b2@example.test" },
+        { name: "bulk3", secret_email: "b3@example.test" },
+      ],
+      { actor: "tester" },
+    );
+    expect(result.affected).toBe(3);
+    const ext = await pool.query("SELECT entity_uuid, secret_email FROM dal_test_fle_pii ORDER BY entity_uuid");
+    expect(ext.rowCount).toBe(3);
+    for (const row of ext.rows) {
+      expect(row.secret_email).toMatch(/^enc:v1:/);
+      expect(row.secret_email).not.toContain("@example.test");
+    }
+    const keys = await pool.query("SELECT count(*)::int AS n FROM public.crypto_keys");
+    expect(keys.rows[0].n).toBe(3);
+    // roundtrip fidelity per subject
+    const opened = ext.rows.map((r) => openFieldValue(custody.deks.get(r.entity_uuid)!, r.secret_email)).sort();
+    expect(opened).toEqual(["b1@example.test", "b2@example.test", "b3@example.test"]);
+  });
+
+  it("addMany: atomicity — one failing row rolls back base AND ext AND keys", async () => {
+    await expect(
+      repo.addMany(
+        FleTestEntity,
+        [
+          { name: "ok-row", secret_email: "ok@example.test" },
+          { name: null as never, secret_email: "bad@example.test" }, // name NOT NULL violation
+        ],
+        { actor: "tester" },
+      ),
+    ).rejects.toThrow();
+    const base = await pool.query("SELECT count(*)::int AS n FROM dal_test_fle");
+    const ext = await pool.query("SELECT count(*)::int AS n FROM dal_test_fle_pii");
+    const keys = await pool.query("SELECT count(*)::int AS n FROM public.crypto_keys");
+    expect(base.rows[0].n).toBe(0);
+    expect(ext.rows[0].n).toBe(0);
+    expect(keys.rows[0].n).toBe(0);
+  });
+
+  it("updateMany: re-seals same-key per row; missing uuid on secured write fails codified", async () => {
+    await repo.addMany(
+      FleTestEntity,
+      [{ name: "um1", secret_email: "um1@example.test" }],
+      { actor: "tester" },
+    );
+    const extBefore = await pool.query("SELECT entity_uuid, secret_email FROM dal_test_fle_pii");
+    const uuid = extBefore.rows[0].entity_uuid as string;
+    const before = extBefore.rows[0].secret_email as string;
+    const baseRow = await pool.query("SELECT version FROM dal_test_fle WHERE uuid = $1", [uuid]);
+
+    await repo.updateMany(
+      FleTestEntity,
+      [{ uuid, version: baseRow.rows[0].version, secret_email: "um1-changed@example.test" } as never],
+      { actor: "tester" },
+    );
+    const after = await pool.query("SELECT secret_email FROM dal_test_fle_pii WHERE entity_uuid = $1", [uuid]);
+    expect(after.rows[0].secret_email).not.toBe(before);
+    expect(openFieldValue(custody.deks.get(uuid)!, after.rows[0].secret_email)).toBe("um1-changed@example.test");
+    // same key — no new key row
+    const keys = await pool.query("SELECT count(*)::int AS n FROM public.crypto_keys WHERE subject_id = $1", [uuid]);
+    expect(keys.rows[0].n).toBe(1);
+
+    // missing uuid — codified failure, never silent skip
+    await expect(
+      repo.updateMany(
+        FleTestEntity,
+        [{ secret_email: "no-uuid@example.test" } as never],
+        { actor: "tester" },
+      ),
+    ).rejects.toThrow(/uuid/);
+  });
+});
