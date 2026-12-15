@@ -12,9 +12,10 @@ table; each decorated property maps to a column. snake_case is used everywhere
 
 ## Doctrine — declarative enrichment, never auto-generated columns
 
-Enrichment decorators (`@IanaOf`, `@ReasonOf`, `@Ref`, `@SequenceField`,
-`@WriteOnce`, …) attach **behaviour** to a column — pairing, enforcement,
-rendering treatment, freeze semantics. They NEVER create columns.
+Enrichment decorators (`@IanaOf`, `@ReasonOf`, `@Ref`, `@SequenceField`, …)
+and column options (`@Column({ writeMode })`, …) attach **behaviour** to a
+column — pairing, enforcement, rendering treatment, freeze semantics. They
+NEVER create columns.
 
 **Every column is ALWAYS declared** — either by a base class (a capability
 mixin like `Deletable`/`Auditable`/`Clonable`) or explicitly in the entity
@@ -232,6 +233,7 @@ throws `TypeError`.
 | `default` | `ColumnDefault` | Curated closed enum for the common defaults (`UUID_V4_DEFAULT_GENERATED` = `gen_random_uuid()`, `UUID_V7_DEFAULT_GENERATED` = `uuidv7()`) — normalized into `defaultSql` |
 | `jsType` | `"instant" \| "decimal" \| "vector"` | Runtime hydration marker — required on `Decimal`/`Vector` props |
 | `castInJoin` | `string` | Cast type to apply when this field is used in a JOIN ON clause |
+| `writeMode` | `"full" \| "once" \| "only"` | Write-path lifecycle — see the dedicated section below. `"full"` is the default (plain write+read); declaring it explicitly is legal but noise |
 
 #### Type resolution
 
@@ -257,6 +259,65 @@ from runtime reflection. The full matrix and the authoring rules
 Nullability is NOT inferred: columns default to `NOT NULL`; a nullable column
 must declare `@Column({ nullable: true })` (or a decorator that implies it —
 `@DeletableField`, `@CloneField`).
+
+### `@Column({ writeMode })` — the write-path lifecycle enum
+
+`writeMode` declares how the write path treats the column over its lifetime.
+One enum, three closed values — the illegal combinations (write-once XOR
+never-read XOR plain) are unrepresentable by construction:
+
+| value | write | read | serves |
+|-------|-------|------|--------|
+| `"full"` (default) | always | always | — |
+| `"once"` | settable while empty, frozen once set — forever | always | `write_once: true` |
+| `"only"` | always (rotation = rewrite) | **never** on generic read paths | `write_only: true` |
+
+**`"once"`** — the write-once lifecycle. The freeze is enforced where the
+pre-write row state exists (repository write funnel): once the column holds
+a value ANY write touching it is rejected — same-value rewrite and clearing
+included, no correction path. Served meta derives `write_once` (the FE
+freezes the form widget in edit); hand-authoring the served key is a
+construction error. Composition: `immutable` is strictly stronger (frozen
+after create even when empty) — declaring both is contradictory and rejected
+at meta construction. Write lifecycles are user-write contracts on plain
+business columns: on key/audit/partition/retention/deletable/synchronizable/
+clone/sequence-bound columns they are a boot error. (Hard-cut note:
+`writeMode:"once"` supersedes the retired `@WriteOnce` decorator, which now
+throws a migration signpost at class-definition time.)
+
+**`"only"`** — write-never-read, the secret-material lifecycle. The column
+is excluded from the SQL PROJECTION of every generic read path
+(list/get/stream/write-echoes): PostgreSQL never returns it, so no grant,
+no admin, no endpoint and no future careless custom route can ever
+materialize it on a wire — protection by construction, not by filter.
+Consequences, all automatic: no echo after write, absent from exports,
+absent from the fieldsecurity census (the permission vocabulary never
+offers `fieldsecurity.{entity}.{col}.read|export` for it — you cannot grant
+what does not exist), and audit deltas carry only the fact-of-change (the
+delta KEY is present, values never — not even ciphertext). Served meta
+carries the derived `write_only` fact so the audit version-history can
+render the write-only shield affordance.
+
+The ONLY read escape is an explicit code-authored `svc.find`/`svc.query`
+projection — the OWASP automated-delivery seam for machine consumers whose
+physics demands the plaintext (the SigV4 verifier is the canonical case:
+HMAC is shared-secret, the server must re-read the key). That consumption
+is **vertical business logic of the owning service**, not an ARCH generic:
+compose the exported primitives (`Project.field` projection + custody
+`resolveDek` + `openFieldValue`) in the service layer, keeping driver
+plumbing in the service's sanctioned bootstrap file. Secured+writeOnly
+composes naturally (born-secured secret columns): the ciphertext lives in
+the `_pii` artifact, the explicit projection routes there, the service
+opens it internally — plaintext never leaves the process.
+
+```typescript
+@Column({ nullable: true, writeMode: "once" })
+onboarding_at?: Date;   // IanaOf pair partner freezes atomically with it
+
+@FieldSecured({ tier: "encrypted" })
+@Column({ nullable: true, writeMode: "only" })
+secret_key_ciphertext?: string;   // writable, never wire-readable, ever
+```
 
 ### `@AuditableField(type)` — opt into audit columns
 
