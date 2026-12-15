@@ -269,11 +269,31 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
           );
         }
       }
-      if (col.options_source !== undefined && !COLUMN_OPTIONS_SOURCES.has(col.options_source)) {
+      if (col.options_source !== undefined && typeof col.options_source === "string" && !COLUMN_OPTIONS_SOURCES.has(col.options_source)) {
         throw new Error(
           `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" options_source "${col.options_source}" is not a declared vocabulary — ` +
-            `one of ${[...COLUMN_OPTIONS_SOURCES].join(", ")}`,
+            `one of ${[...COLUMN_OPTIONS_SOURCES].join(", ")}, or the entity-backed {entity, value_field} client-dictionary shape`,
         );
+      }
+      // Entity-backed client dictionary — shape keys are mandatory and the
+      // vocabulary is CLOSED by construction: the values are rows of the
+      // source entity, a created value would reference a row that does not
+      // exist. Cross-service source existence is not verifiable at
+      // construction — the FE resolution fails closed instead.
+      if (typeof col.options_source === "object" && col.options_source !== null) {
+        const src = col.options_source as { entity?: unknown; value_field?: unknown };
+        if (typeof src.entity !== "string" || src.entity.length === 0 || typeof src.value_field !== "string" || src.value_field.length === 0) {
+          throw new Error(
+            `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" declares an entity-backed options_source without entity/value_field — ` +
+              `both are mandatory (the options are the DISTINCT values of value_field across the rows of entity)`,
+          );
+        }
+        if (col.allow_create === true) {
+          throw new Error(
+            `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" declares allow_create:true on an entity-backed options_source — ` +
+              `the vocabulary is the source entity's rows; a created value would reference a row that does not exist`,
+          );
+        }
       }
       if (
         typeof col.options_source === "string" &&
@@ -517,10 +537,14 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
               `interactive facets (filter_field / control_prop / disabled_when.prop) require a served pivot; only record-reading gates (set/equals/not/values) may use one`,
           );
         }
-        if (dep.filter_field !== undefined && col.type !== "ref") {
+        if (
+          dep.filter_field !== undefined &&
+          col.type !== "ref" &&
+          !(typeof col.options_source === "object" && col.options_source !== null)
+        ) {
           throw new Error(
             `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" declares depends_on.filter_field on type "${col.type}" — ` +
-              `filter_field parametrizes the options /list of a type:"ref" column only`,
+              `filter_field scopes the options of a type:"ref" column (server-side /list filter) or of an entity-backed options_source column (client-side dictionary scoping) — meaningless elsewhere`,
           );
         }
         if (dep.control_prop !== undefined && col.type === "ref") {
