@@ -2674,6 +2674,28 @@ guard AS (
     return `CASE${rev} WHEN ${deletedRef} IS NULL THEN 'ERR04' ELSE 'ERR05' END`;
   }
 
+  /**
+   * Flat equality-literal partial-index predicate parser. Bare boolean column
+   * terms (`WHERE is_default`) mean `= true`; richer predicates return null
+   * and stay outside mechanical conflict identification.
+   */
+  private parseEqualityLiteralWhereTerms(
+    where: string,
+    meta: EntityPersistenceMeta,
+  ): { sqlName: string; literalSql: string }[] | null {
+    const terms = where.split(/\s+and\s+/i);
+    if (terms.length === 0) return null;
+    const out: { sqlName: string; literalSql: string }[] = [];
+    for (const term of terms) {
+      const eq = /^\s*\(?\s*([a-z_][a-z0-9_]*)\s*=\s*(true|false|-?\d+(?:\.\d+)?|'(?:[^']|'')*')\s*\)?\s*$/i.exec(term);
+      const bare = /^\s*\(?\s*([a-z_][a-z0-9_]*)\s*\)?\s*$/i.exec(term);
+      const sqlName = (eq?.[1] ?? bare?.[1])?.toLowerCase();
+      if (!sqlName || !meta.columns[sqlName]) return null;
+      out.push({ sqlName, literalSql: eq?.[2] ?? "true" });
+    }
+    return out;
+  }
+
   private uniqueConflictPredicates(
     entity: EntityClass,
     meta: EntityPersistenceMeta,
@@ -2702,7 +2724,10 @@ guard AS (
     }
 
     const predicates: { name: string; sql: string; keyRefs: { sqlName: string; ref: string }[] }[] = [];
+    const specByName = new Map((meta.uniqueIndexes ?? []).map((spec) => [spec.name, spec]));
     for (const g of groups) {
+      const spec = specByName.get(g.name);
+      const nullsNotDistinct = spec?.nullsNotDistinct === true;
       const refs: string[] = [];
       const keyRefs: { sqlName: string; ref: string }[] = [];
       let bindable = true;
@@ -2720,14 +2745,35 @@ guard AS (
           break;
         }
         // Standard unique indexes are NULLS DISTINCT — a NULL attempted value
-        // can never conflict. Guard at runtime (param/t0 refs) AND skip the
-        // whole group when the attempted value is statically NULL.
-        if (ref === "NULL") {
+        // can never conflict. NULLS NOT DISTINCT indexes instead treat NULL as
+        // a real key value and must be matched with IS NOT DISTINCT FROM.
+        if (ref === "NULL" && !nullsNotDistinct) {
           bindable = false;
           break;
         }
-        refs.push(`t.${quoteIdent(c.sqlName)} IS NOT DISTINCT FROM ${ref} AND ${ref} IS NOT NULL`);
+        refs.push(nullsNotDistinct
+          ? `t.${quoteIdent(c.sqlName)} IS NOT DISTINCT FROM ${ref}`
+          : `t.${quoteIdent(c.sqlName)} IS NOT DISTINCT FROM ${ref} AND ${ref} IS NOT NULL`);
         keyRefs.push({ sqlName: c.sqlName, ref });
+      }
+      if (bindable && spec?.where !== undefined) {
+        const terms = this.parseEqualityLiteralWhereTerms(spec.where, meta);
+        if (terms === null) {
+          bindable = false;
+        } else {
+          for (const term of terms) {
+            const col = meta.columns[term.sqlName]!;
+            const ref =
+              attemptedParam.get(col.propertyKey) ??
+              this.constantDefaultSql(col.defaultSql) ??
+              (col.defaultSql ? undefined : "NULL");
+            if (!ref) {
+              bindable = false;
+              break;
+            }
+            refs.push(`(${ref}) = ${term.literalSql} AND t.${quoteIdent(term.sqlName)} = ${term.literalSql}`);
+          }
+        }
       }
       if (bindable) predicates.push({ name: g.name, sql: refs.join(" AND "), keyRefs });
     }
@@ -2816,19 +2862,42 @@ guard AS (
 
     const inPayload = new Set(payloadProps);
     const predicates: { name: string; sql: string; keys: string[] }[] = [];
+    const specByName = new Map((meta.uniqueIndexes ?? []).map((spec) => [spec.name, spec]));
     for (const g of groups) {
+      const spec = specByName.get(g.name);
+      const nullsNotDistinct = spec?.nullsNotDistinct === true;
       const refs: string[] = [];
       let bindable = true;
       for (const c of g.cols) {
         const ref = inPayload.has(c.propertyKey)
           ? `tmp.${quoteIdent(c.sqlName)}`
           : (this.constantDefaultSql(c.defaultSql) ?? (c.defaultSql ? undefined : "NULL"));
-        if (!ref || ref === "NULL") {
+        if (!ref || (ref === "NULL" && !nullsNotDistinct)) {
           // NULLS DISTINCT semantics — a NULL attempted value never conflicts
           bindable = false;
           break;
         }
-        refs.push(`t.${quoteIdent(c.sqlName)} IS NOT DISTINCT FROM ${ref} AND ${ref} IS NOT NULL`);
+        refs.push(nullsNotDistinct
+          ? `t.${quoteIdent(c.sqlName)} IS NOT DISTINCT FROM ${ref}`
+          : `t.${quoteIdent(c.sqlName)} IS NOT DISTINCT FROM ${ref} AND ${ref} IS NOT NULL`);
+      }
+      if (bindable && spec?.where !== undefined) {
+        const terms = this.parseEqualityLiteralWhereTerms(spec.where, meta);
+        if (terms === null) {
+          bindable = false;
+        } else {
+          for (const term of terms) {
+            const col = meta.columns[term.sqlName]!;
+            const ref = inPayload.has(col.propertyKey)
+              ? `tmp.${quoteIdent(col.sqlName)}`
+              : (this.constantDefaultSql(col.defaultSql) ?? (col.defaultSql ? undefined : "NULL"));
+            if (!ref) {
+              bindable = false;
+              break;
+            }
+            refs.push(`(${ref}) = ${term.literalSql} AND t.${quoteIdent(term.sqlName)} = ${term.literalSql}`);
+          }
+        }
       }
       if (bindable) predicates.push({ name: g.name, sql: refs.join(" AND "), keys: g.cols.map((c) => c.sqlName) });
     }
