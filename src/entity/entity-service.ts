@@ -1546,6 +1546,9 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         } as never,
       );
       for await (const row of iterable as AsyncIterable<TEntity>) {
+        // piece 5 decrypt edge — same contract as get/list: ciphertext never
+        // leaves the owner service, exports carry plaintext for granted users.
+        await decryptSecuredRows([row as unknown as Record<string, unknown>]);
         yield toDto(row);
       }
     },
