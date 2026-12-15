@@ -415,6 +415,20 @@ export async function setupTestSchema(): Promise<void> {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS dal_test_write_once_uuid_idx ON dal_test_write_once (uuid);
   `);
+
+  // Unique-contract probe table — partial boolean predicate + NULLS NOT DISTINCT.
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS dal_test_unique_contract (
+      id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      uuid          uuid NOT NULL DEFAULT uuidv7(),
+      assistant_key text NOT NULL,
+      model_key     text,
+      is_default    boolean NOT NULL DEFAULT false
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS dal_test_unique_contract_uuid_idx ON dal_test_unique_contract (uuid);
+    CREATE UNIQUE INDEX IF NOT EXISTS dal_test_unique_contract_default_uq ON dal_test_unique_contract (assistant_key) WHERE is_default;
+    CREATE UNIQUE INDEX IF NOT EXISTS dal_test_unique_contract_pair_nnd_uq ON dal_test_unique_contract (assistant_key, model_key) NULLS NOT DISTINCT;
+  `);
 }
 
 /**
@@ -424,7 +438,7 @@ export async function setupTestSchema(): Promise<void> {
 export async function truncateTestTables(): Promise<void> {
   const db = getTestPool();
   await db.query(`
-    TRUNCATE TABLE dal_test_simple, dal_test_simple_audit, dal_test_users, dal_test_types, test_bench_simple, test_bench_primitives, dal_test_ref_source, dal_test_rel_links, dal_test_seq, sequences, sequence_counters, dal_test_sync_probe, dal_test_write_once RESTART IDENTITY CASCADE;
+    TRUNCATE TABLE dal_test_simple, dal_test_simple_audit, dal_test_users, dal_test_types, test_bench_simple, test_bench_primitives, dal_test_ref_source, dal_test_rel_links, dal_test_seq, sequences, sequence_counters, dal_test_sync_probe, dal_test_write_once, dal_test_unique_contract RESTART IDENTITY CASCADE;
   `);
 }
 
@@ -434,6 +448,7 @@ export async function truncateTestTables(): Promise<void> {
 export async function dropTestSchema(): Promise<void> {
   const db = getTestPool();
   await db.query(`
+    DROP TABLE IF EXISTS dal_test_unique_contract CASCADE;
     DROP TABLE IF EXISTS dal_test_rel_links CASCADE;
     DROP TABLE IF EXISTS dal_test_ref_source CASCADE;
     DROP TABLE IF EXISTS dal_test_simple_audit CASCADE;
