@@ -54,7 +54,7 @@ import {
   type JoinExpr,
 } from "../query/dsl.js";
 import { buildAuditableJoinsSelective } from "../audit/auditable-joins.js";
-import { renderDisplayTemplate } from "../query/display-template.js";
+import { renderDisplayTemplate, materializeDisplayTemplate, displayTemplateKeys } from "../query/display-template.js";
 import { getSchemaDomain } from "../meta/schema-domain.js";
 import { lookupEntityService, registerEntityService } from "./entity-registry.js";
 import { AuditLogEntity } from "../audit/audit-log-entity.js";
@@ -858,6 +858,16 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
   const selfDisplaySql = cfg.display
     ? renderDisplayTemplate(cfg.display, cfg.entity, "clone_src")
     : undefined;
+  /** Display-name × secured analysis (piece 5 ratified — "il display passa
+   *  sempre dal decrypt del ciphertext ext, una sola semantica di lettura
+   *  per tutti i tier"): a display template referencing a secured column
+   *  can NEVER SQL-render — the base table physically cannot carry the
+   *  column and ciphertext is noise to SQL. The clone-lineage join is
+   *  then dropped from the SQL and the display composes app-side:
+   *  values travel as ciphertext, decrypt at the ONE edge, materialize
+   *  in memory — the audit-delta-refs precedent generalized. */
+  const selfDisplaySecured = cfg.display != null
+    && displayTemplateKeys(cfg.display).some((k) => meta.columns[k]?.fieldSecured === true);
   /** Domain `@Ref` display joins — every ref column whose target entity
    *  resolved inside this service's registry gets a LEFT JOIN projecting
    *  `{key}_name` off the target's OWN display template (the same
@@ -868,6 +878,19 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
    *  falls back to the raw uuid and the record sheet still drills
    *  through the target service's own endpoint. Segregation holds:
    *  only same-schema or platform-shared tables may join. */
+  /** Ref-join display × secured — the same piece-5 analysis as the
+   *  clone lineage: when the TARGET entity's display template references
+   *  secured columns the join can never SQL-render, so it is dropped from
+   *  the SQL and resolved app-side by the same composition pass. */
+  type SecuredRefDisplay = {
+    column: string;
+    targetEntity: EntityClass;
+    targetSchema: string;
+    targetUidProp: string;
+    template: string;
+    displayAs: string;
+  };
+  const securedRefDisplays: SecuredRefDisplay[] = [];
   const refDisplayJoinsFor = (): JoinExpr[] => {
     const out: JoinExpr[] = [];
     const shared = getSchemaDomain()?.sharedTables;
@@ -889,6 +912,17 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         (c) => c.propertyKey === "uuid" || c.isUnique,
       )?.propertyKey;
       if (targetUid === undefined) continue;
+      if (displayTemplateKeys(target.display).some((k) => targetMeta.columns[k]?.fieldSecured === true)) {
+        securedRefDisplays.push({
+          column: String(col.propertyKey),
+          targetEntity: target.entity,
+          targetSchema: targetMeta.tableSchema,
+          targetUidProp: String(targetUid),
+          template: target.display,
+          displayAs: `${String(col.propertyKey)}_name`,
+        });
+        continue; // app-side composition owns this display — never SQL
+      }
       const alias = `ref_${String(col.propertyKey)}`;
       out.push({
         left: field(target.entity, targetUid as never),
@@ -918,7 +952,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
           serviceEntity: ServiceRegistryRefEntity,
         }) as JoinExpr[])
       : []),
-    ...(clonable && selfDisplaySql
+    ...(clonable && selfDisplaySql && !selfDisplaySecured
       ? [{
           left: field(cfg.entity, "uuid" as never),
           right: field(cfg.entity, "cloned_from" as never),
@@ -1032,6 +1066,105 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       if (c.fieldSecured === true) pgTypeByPropKey[c.propertyKey] = c.pgType ?? c.inferredPgType;
     }
     deserializeSecuredScalarsInPlace(rows, securedPropKeys, pgTypeByPropKey);
+  };
+
+  /** Decrypt ciphertext secured values of rows belonging to ANY entity in
+   *  this schema — the generalized shape of decryptSecuredRows used by the
+   *  display-name composition pass (clone sources are the same entity,
+   *  ref targets are foreign but schema-segregated by construction). */
+  const decryptEntitySecuredRows = async (entityClass: EntityClass, rows: Array<Record<string, unknown>>): Promise<void> => {
+    if (rows.length === 0) return;
+    const m = getEntityPersistenceMeta(entityClass, meta.tableSchema);
+    const keys = Object.values(m.columns)
+      .filter((c) => c.fieldSecured === true)
+      .map((c) => c.propertyKey);
+    if (keys.length === 0) return;
+    const active = repo as import("../repository/repository.js").Repository;
+    const ports = active.fleDecryptPorts?.();
+    const hasCipher = rows.some((r) =>
+      keys.some((k) => typeof r[k] === "string" && (r[k] as string).startsWith("enc:v1:")),
+    );
+    if (!hasCipher) return;
+    if (!ports) {
+      throw new Error(
+        `FLE read-path: ${m.entityClassName} rows carry ciphertext but no custody port is configured — ciphertext must never reach the wire`,
+      );
+    }
+    const { openRowsSecuredInPlace, deserializeSecuredScalarsInPlace: deserialize } = await import("../crypto/field-read-path.js");
+    await openRowsSecuredInPlace({
+      schema: m.tableSchema,
+      rows,
+      securedPropKeys: keys,
+      custody: ports.custody,
+      execute: ports.execute,
+    });
+    const typeMap: Record<string, string | undefined> = {};
+    for (const c of Object.values(m.columns)) {
+      if (c.fieldSecured === true) typeMap[c.propertyKey] = c.pgType ?? c.inferredPgType;
+    }
+    deserialize(rows, keys, typeMap);
+  };
+
+  /** Display-name composition for templates referencing secured columns
+   *  (piece 5 ratified: "il display passa sempre dal decrypt del ciphertext
+   *  ext — una sola semantica di lettura per tutti i tier"). The SQL joins
+   *  are dropped at construction for these displays — ciphertext can never
+   *  SQL-render — so the referenced rows are batch-fetched here (ONE IN
+   *  query per display surface per page, soft-deleted included like the
+   *  audit-delta-refs precedent), decrypted at the same edge and the
+   *  template materializes in memory. Fallback parity with the SQL
+   *  COALESCE: unresolved references render the raw key. */
+  const resolveSecuredDisplayNames = async (rows: Array<Record<string, unknown>>): Promise<void> => {
+    if (rows.length === 0) return;
+    if (!selfDisplaySecured && securedRefDisplays.length === 0) return;
+    const active = repo as import("../repository/repository.js").Repository;
+
+    const fetchDisplayRows = async (
+      entityClass: EntityClass,
+      uidProp: string,
+      uuids: string[],
+      template: string,
+    ): Promise<Map<string, Record<string, unknown>>> => {
+      const projections = [
+        Project.field(field(entityClass, uidProp as never)),
+        ...displayTemplateKeys(template).map((k) => Project.field(field(entityClass, k as never))),
+      ];
+      const fetched = (await active.findAll(entityClass, projections as never, {
+        filters: [Filter.fieldValue(field(entityClass, uidProp as never), "IN", uuids)],
+        deletedRecords: "INCLUDED",
+      } as never)) as unknown as Array<Record<string, unknown>>;
+      const list = fetched ?? [];
+      await decryptEntitySecuredRows(entityClass, list);
+      return new Map(list.map((r) => [String(r[uidProp]), r]));
+    };
+
+    const applyResolution = async (
+      entityClass: EntityClass,
+      uidProp: string,
+      refColumn: string,
+      displayAs: string,
+      template: string,
+    ): Promise<void> => {
+      const uuids = [...new Set(
+        rows.map((r) => r[refColumn]).filter((v): v is string => typeof v === "string" && v.length > 0),
+      )];
+      if (uuids.length === 0) return;
+      const byUuid = await fetchDisplayRows(entityClass, uidProp, uuids, template);
+      for (const row of rows) {
+        const ref = row[refColumn];
+        if (typeof ref !== "string" || ref.length === 0) continue;
+        const srcRow = byUuid.get(ref);
+        const name = srcRow ? materializeDisplayTemplate(template, srcRow) : undefined;
+        row[displayAs] = name ?? ref;
+      }
+    };
+
+    if (selfDisplaySecured && cfg.display != null) {
+      await applyResolution(cfg.entity, "uuid", "cloned_from", "cloned_from_name", cfg.display);
+    }
+    for (const d of securedRefDisplays) {
+      await applyResolution(d.targetEntity, d.targetUidProp, d.column, d.displayAs, d.template);
+    }
   };
 
   /** FLE decrypt edge for the audit read chain — same piece-5 shape as
@@ -1298,6 +1431,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       }
 
       await decryptSecuredRows(result.entities as unknown as Array<Record<string, unknown>>);
+      await resolveSecuredDisplayNames(result.entities as unknown as Array<Record<string, unknown>>);
       return {
         rows: result.entities.map((r) => toDto(r)),
         page,
@@ -1334,6 +1468,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         throw new NotFoundError(`The requested ${meta.entityClassName} could not be found`);
       }
       await decryptSecuredRows([row as unknown as Record<string, unknown>]);
+      await resolveSecuredDisplayNames([row as unknown as Record<string, unknown>]);
       return toDto(row);
     }) as EntityService<TEntity>["get"],
 
