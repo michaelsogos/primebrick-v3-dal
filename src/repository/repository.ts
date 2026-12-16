@@ -89,7 +89,8 @@ import {
   type SealedExtValues,
 } from "../crypto/field-write-path.js";
 import { ramIndexWriteThrough } from "../query/ram-index.js";
-import { FleSubjectRequiredError } from "../crypto/field-key-custody.js";
+import { assertSecuredUniqueValues } from "../query/secured-uniqueness.js";
+import { FleCustodyNotConfiguredError, FleSubjectRequiredError } from "../crypto/field-key-custody.js";
 import { calculateDelta, calculateDeltaWithForcedFields } from "../audit/delta-calculator.js";
 import { entityApiName } from "../entity/entity-registry.js";
 import { entityEventsEnabled, type EntityEventDraft, type EntityWriteAction } from "../entity/events.js";
@@ -1560,6 +1561,53 @@ export class Repository {
    *  caller's events port — the same post-commit contract
    *  `dal.transaction` gives its txRepo. A tx-bound repo never reaches
    *  this wrapper — it resolves inline on the caller's connection. */
+  /** Secured hard-uniqueness enforcement (piece 12.3 ratified) — runs
+   *  inside the write transaction BEFORE the row lands: the advisory lock
+   *  serializes writers cross-replica, the index answers the steady-state
+   *  bulk, the delta-scan covers exactly what the index does not know.
+   *  `this.db` here is the tx-bound client in the withSeqTx re-entry —
+   *  the xact lock brackets exactly the critical section it serializes. */
+  private async enforceSecuredUniqueness(
+    entity: EntityClass,
+    meta: EntityPersistenceMeta,
+    secured: SecuredWriteValue[],
+    excludeUuid?: string,
+  ): Promise<void> {
+    const uniqueWrites = secured.filter((s) => {
+      const colMeta = meta.columns[s.sqlName];
+      return colMeta?.fieldSecured === true && colMeta?.isUnique === true && colMeta?.securedHot === true;
+    });
+    if (uniqueWrites.length === 0) return;
+    if (!this.fleCustody) {
+      throw new FleCustodyNotConfiguredError(
+        `secured uniqueness enforcement on ${meta.entityClassName} requires the custody port — writes fail closed, never skip the check`,
+      );
+    }
+    const hotCols = Object.values(meta.columns)
+      .filter((c) => c.fieldSecured === true && c.securedHot === true)
+      .map((c) => ({
+        propertyKey: c.propertyKey,
+        sqlName: c.sqlName,
+        pgType: c.pgType ?? c.inferredPgType,
+      }));
+    await assertSecuredUniqueValues({
+      schema: meta.tableSchema,
+      tableName: meta.tableName,
+      entityApiName: entityApiName(entity),
+      indexColumns: hotCols,
+      checks: uniqueWrites.map((s) => ({
+        propertyKey: s.propertyKey,
+        sqlName: s.sqlName,
+        pgType: meta.columns[s.sqlName]?.pgType ?? meta.columns[s.sqlName]?.inferredPgType,
+        value: s.value,
+        excludeUuid,
+      })),
+      deletable: Object.values(meta.columns).some((c) => c.deletableType === DeletableFieldType.DELETED_AT),
+      custody: this.fleCustody,
+      execute: (sql, params) => this.db.query(sql, params) as Promise<{ rows: unknown[] }>,
+    });
+  }
+
   private async withSeqTx<T>(
     options: WriteOptions<any>,
     fn: (r: Repository) => Promise<T>,
@@ -2142,6 +2190,10 @@ export class Repository {
     if (uidCol && rec[uidCol.propertyKey] !== undefined) {
       assertUuidV7Value(meta.entityClassName, uidCol.propertyKey, rec[uidCol.propertyKey]);
     }
+
+    // Secured hard-uniqueness (piece 12.3) — inside the write tx, before
+    // the row lands. A conflict aborts the whole write: no partial state.
+    await this.enforceSecuredUniqueness(entity, meta, fleSecured);
 
     // Stamp audit fields if entity is auditable
     const values: unknown[] = [];
@@ -3465,6 +3517,27 @@ WHERE agg.n > 0`;
       } else {
         baseUpdates[key] = value;
       }
+    }
+
+    // Secured hard-uniqueness (piece 12.3) — inside the write tx, before
+    // the row moves. Self-exclusion: the row being rewritten legitimately
+    // holds its own current values.
+    if (fleUpdateSecured.length > 0) {
+      // self-exclusion resolves the row's own uuid — the payload normally
+      // carries it (the router matches by uuid); matchConds is the robust
+      // fallback for matchBy paths. Absent both: the check degenerates to
+      // the safe direction (phantom conflict, never a missed duplicate).
+      const payloadUuid = (updates as Record<string, unknown>)["uuid"];
+      const matchUuid = matchConds.find((c) => c.sqlName === "uuid")?.value;
+      const selfUuid = typeof payloadUuid === "string" ? payloadUuid
+        : typeof matchUuid === "string" ? matchUuid
+        : undefined;
+      await this.enforceSecuredUniqueness(
+        entity,
+        meta,
+        fleUpdateSecured,
+        selfUuid,
+      );
     }
 
     // Add user-provided updates (version already stripped by extractVersion)

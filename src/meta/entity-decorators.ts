@@ -1783,6 +1783,16 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
       entry.fieldSecured = true;
       if (reg.securedHot === true) entry.securedHot = true;
       if (reg.personalData === true) entry.personalData = true;
+      // piece 12.3: uniqueness enforcement IS query power — it requires
+      // the RAM index plane by construction. cold+unique contradicts the
+      // cold contract (display-only, never queryable): illegal state
+      // irrepresentable, boot error.
+      if (reg.isUnique === true && reg.securedHot !== true) {
+        throw new Error(
+          `entity: column "${reg.sqlName}" combines @Unique() + @FieldSecured() without hot — ` +
+            `uniqueness enforcement requires the RAM query plane; declare @FieldSecured({ hot: true }) or drop @Unique()`,
+        );
+      }
     }
     if (reg.ownershipEdge !== undefined) entry.ownershipEdge = reg.ownershipEdge;
     columns[reg.sqlName] = entry;

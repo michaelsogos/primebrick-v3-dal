@@ -795,6 +795,16 @@ Code: `PAGE_OUT_OF_RANGE`. TS-originated. HTTP 400.
 
 #### `RamQueryIndex.columnKeys(): string[]`
 
+#### `RamQueryIndex.knownUuids(propertyKey): string[]`
+
+Row coverage of one column — the definitional watermark (piece 12.3):
+ rows the index knows need no scan; rows it does not know ARE the
+ delta. Completeness-aware: only meaningful on a warm column.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| propertyKey | `string` |  |
+
 #### `RamQueryIndex.warmColumn(propertyKey): Promise<void>`
 
 Lazy warm (piece 6.7): scan the ext artifact once per column, decrypt
@@ -6972,6 +6982,22 @@ Drop hook — row removal (hard delete / future oblio paths).
 | schema | `string` |  |
 | tableName | `string` |  |
 | subject | `string` |  |
+
+### `ramIndexEnsure(schema, tableName, columns, ports, entityApiName): RamQueryIndex`
+
+Shared idempotent ensure — the ONE construction path. The query plane
+ (entity-service) and the uniqueness enforcement (repository write path)
+ both converge here: whoever touches first constructs, everyone else
+ reuses. Column sets derive from the same persistence meta in both
+ paths, so the shapes can never diverge.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| schema | `string` |  |
+| tableName | `string` |  |
+| columns | `RamIndexColumn[]` |  |
+| ports | `RamIndexPorts` |  |
+| entityApiName | `string` |  |
 
 ### `ramIndexFor(schema, tableName): RamQueryIndex \| undefined`
 

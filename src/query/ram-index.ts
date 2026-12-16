@@ -97,6 +97,15 @@ export class RamQueryIndex {
     return [...this.states.keys()];
   }
 
+  /** Row coverage of one column — the definitional watermark (piece 12.3):
+   *  rows the index knows need no scan; rows it does not know ARE the
+   *  delta. Completeness-aware: only meaningful on a warm column. */
+  knownUuids(propertyKey: string): string[] {
+    const state = this.states.get(propertyKey);
+    if (!state || !state.ready) return [];
+    return [...state.byUuid.keys()];
+  }
+
   /** Lazy warm (piece 6.7): scan the ext artifact once per column, decrypt
    *  at the same edge the read path uses, chunked with yield — the sync
    *  crypto blocks the event-loop, chunking keeps it reactive. Concurrent
@@ -399,6 +408,25 @@ const entityAliasRegistry = new Map<string, { schema: string; tableName: string 
 
 export function ramIndexFor(schema: string, tableName: string): RamQueryIndex | undefined {
   return registry.get(registryKey(schema, tableName));
+}
+
+/** Shared idempotent ensure — the ONE construction path. The query plane
+ *  (entity-service) and the uniqueness enforcement (repository write path)
+ *  both converge here: whoever touches first constructs, everyone else
+ *  reuses. Column sets derive from the same persistence meta in both
+ *  paths, so the shapes can never diverge. */
+export function ramIndexEnsure(
+  schema: string,
+  tableName: string,
+  columns: RamIndexColumn[],
+  ports: RamIndexPorts,
+  entityApiName?: string,
+): RamQueryIndex {
+  const existing = registry.get(registryKey(schema, tableName));
+  if (existing) return existing;
+  const index = new RamQueryIndex(schema, tableName, columns, ports);
+  ramIndexRegister(schema, tableName, index, entityApiName);
+  return index;
 }
 
 /** Write-through hook — called by the repository write paths with the

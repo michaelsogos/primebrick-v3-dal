@@ -43,6 +43,13 @@ function uniqueGroups(meta: EntityPersistenceMeta): SchemaIndexMeta[] {
   >();
   for (const c of Object.values(meta.columns)) {
     if (!c.isUnique) continue;
+    // piece 12.3 ratified: a secured column can never carry a physical
+    // unique index — the ciphertext is random-nonce (indistinguishable
+    // noise) and the column does not even live in the base table. The
+    // composition `@Unique() + @FieldSecured()` is intercepted here:
+    // uniqueness is enforced app-side in-lock (pg_advisory_xact_lock +
+    // RAM delta-scan), never by DDL.
+    if (c.fieldSecured === true) continue;
     if (c.uniques?.length) {
       for (const u of c.uniques) {
         const g = groups.get(u.name) ?? { cols: [], spec: decls.get(u.name) };
