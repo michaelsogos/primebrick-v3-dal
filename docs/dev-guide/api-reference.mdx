@@ -806,22 +806,37 @@ Lazy warm (piece 6.7): scan the ext artifact once per column, decrypt
 |-----------|------|-------------|
 | propertyKey | `string` |  |
 
-#### `RamQueryIndex.updateRow(uuid, values)`
+#### `RamQueryIndex.updateRow(uuid, values, version)`
 
 Write-through (piece 6.9): the write path feeds the plaintext it just
  sealed — zero extra decrypt, same operation, never a stale read of
- this instance's own writes.
+ this instance's own writes. `version` stamps the entry so cross-instance
+ event replays arriving out of order discard themselves.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | uuid | `string` |  |
 | values | `Record<string, unknown>` |  |
+| version | `bigint` |  |
 
 #### `RamQueryIndex.dropRow(uuid)`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | uuid | `string` |  |
+
+#### `RamQueryIndex.refreshRow(uuid, version): Promise<void>`
+
+Cross-instance coherence (piece 6.9): one row's ext state refetched
+ fresh and decrypted at the same edge — events are ciphertext-clean,
+ so the plaintext never travels the bus; each instance re-opens it in
+ its own trust domain. Version-stamped: out-of-order replays discard
+ themselves against newer entries.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| uuid | `string` |  |
+| version | `bigint` |  |
 
 #### `RamQueryIndex.evaluate(propertyKey, op, value): Promise<Set<string>>`
 
@@ -6965,15 +6980,39 @@ Drop hook — row removal (hard delete / future oblio paths).
 | schema | `string` |  |
 | tableName | `string` |  |
 
-### `ramIndexRegister(schema, tableName, index): void`
+### `ramIndexHandleEntityEvent(input): Promise<void>`
+
+Cross-instance event handler (piece 6.9) — the platform wiring feeds
+ every entity event of owned entities here. Ciphertext-clean events carry
+ no plaintext: the handler refetches + re-opens in this instance's own
+ trust domain. Cold/absent indexes skip — the lazy warm scans fresh state
+ anyway, so no coherence is ever lost by skipping.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| input | `{ schema: string; tableName: string; uuid: string; action: string; version: bigint }` |  |
+
+### `ramIndexHandleEntityEventByName(entityApiName, event): Promise<void>`
+
+Event-envelope entry point (piece 6.9) — resolves the entity api name to
+ the table coordinates and delegates. Unknown/cold entities no-op: the
+ lazy warm scans fresh state, coherence is never lost by skipping.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| entityApiName | `string` |  |
+| event | `{ uuid: string; action: string; version: bigint }` |  |
+
+### `ramIndexRegister(schema, tableName, index, entityApiName): void`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | schema | `string` |  |
 | tableName | `string` |  |
 | index | `RamQueryIndex` |  |
+| entityApiName | `string` |  |
 
-### `ramIndexWriteThrough(schema, tableName, subject, plaintextValues): void`
+### `ramIndexWriteThrough(schema, tableName, subject, plaintextValues, version): void`
 
 Write-through hook — called by the repository write paths with the
  plaintext values they just sealed, inside the same operation. Safe
@@ -6987,6 +7026,7 @@ Write-through hook — called by the repository write paths with the
 | tableName | `string` |  |
 | subject | `string` |  |
 | plaintextValues | `Record<string, unknown>` |  |
+| version | `bigint` |  |
 
 ### `reasonGraphTableName(ownerTable, parentFieldSqlName): string`
 

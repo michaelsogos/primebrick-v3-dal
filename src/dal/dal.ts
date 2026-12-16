@@ -169,6 +169,21 @@ const DEFAULTS = {
 } as const;
 
 export class Dal {
+  /** RAM query index cross-instance coherence port (piece 6.9) — structural
+   *  contract consumed by the SDK's wireEntityEventEmission: the dependency
+   *  direction is dal → sdk, so the SDK never imports this; the composition
+   *  root passes the Dal object and the SDK picks the port up structurally,
+   *  exactly like `eventPort`. */
+  readonly ramIndexEventHandler = async (event: {
+    entity: string;
+    uuid: string;
+    action: string;
+    version?: bigint;
+  }): Promise<void> => {
+    const { ramIndexHandleEntityEventByName } = await import("../query/ram-index.js");
+    await ramIndexHandleEntityEventByName(event.entity, event);
+  };
+
   /** The resolved configuration (defaults merged with user-provided config). */
   readonly config: Required<Pick<DalConfig, "connectionString" | "schemas" | "max" | "statementTimeoutMs" | "bulkTimeoutMs" | "connectionTimeoutMillis" | "idleTimeoutMillis" | "applicationName">> & Pick<DalConfig, "maxUses" | "sharedTables" | "repoDecorator" | "fieldKeyCustody">;
 

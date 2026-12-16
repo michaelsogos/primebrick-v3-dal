@@ -2322,6 +2322,7 @@ SELECT ins.* FROM ins WHERE NOT EXISTS (SELECT 1 FROM raised)`;
         options.tableName ?? meta.tableName,
         subject,
         Object.fromEntries(fleSecured.map((s) => [s.propertyKey, s.value])),
+        1n,
       );
     }
 
@@ -3711,12 +3712,17 @@ SELECT * FROM upd`;
         execute,
       });
       // RAM query index write-through — same contract as the create path.
-      ramIndexWriteThrough(
-        meta.tableSchema,
-        meta.tableName,
-        subject,
-        Object.fromEntries(fleUpdateSecured.map((s) => [s.propertyKey, s.value])),
-      );
+      {
+        const versionCol = Object.values(meta.columns).find((c) => c.auditableType === AuditableFieldType.VERSION);
+        const stamped = versionCol ? BigInt((updated as Record<string, unknown>)[versionCol.sqlName] as bigint ?? 0) : undefined;
+        ramIndexWriteThrough(
+          meta.tableSchema,
+          meta.tableName,
+          subject,
+          Object.fromEntries(fleUpdateSecured.map((s) => [s.propertyKey, s.value])),
+          stamped,
+        );
+      }
     }
 
     // Write audit log (fire-and-forget)

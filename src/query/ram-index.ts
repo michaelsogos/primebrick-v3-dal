@@ -43,6 +43,9 @@ interface ColumnState {
   /** exact-match plane: serialized-value → uuids (byte-exact semantics) */
   exact: Map<string, string[]>;
   byUuid: Map<string, unknown>;
+  /** version stamps (piece 6.9) — optimistic-concurrency `version` of the
+   *  row as indexed; out-of-order stale updates discard by construction */
+  versionByUuid: Map<string, bigint>;
 }
 
 const quoteIdent = (ident: string): string => `"${ident.replace(/"/g, '""')}"`;
@@ -76,7 +79,13 @@ export class RamQueryIndex {
     private readonly ports: RamIndexPorts,
   ) {
     for (const c of columns) {
-      this.states.set(c.propertyKey, { ready: false, entries: [], exact: new Map(), byUuid: new Map() });
+      this.states.set(c.propertyKey, {
+        ready: false,
+        entries: [],
+        exact: new Map(),
+        byUuid: new Map(),
+        versionByUuid: new Map(),
+      });
     }
   }
 
@@ -136,7 +145,12 @@ export class RamQueryIndex {
     return state.warming;
   }
 
-  private upsertEntry(state: ColumnState, uuid: string, value: unknown): void {
+  private upsertEntry(state: ColumnState, uuid: string, value: unknown, version?: bigint): void {
+    if (version !== undefined) {
+      const have = state.versionByUuid.get(uuid);
+      if (have !== undefined && version < have) return; // stale out-of-order update — discard by construction
+      state.versionByUuid.set(uuid, version);
+    }
     const existing = state.byUuid.get(uuid);
     if (existing !== undefined || state.byUuid.has(uuid)) {
       const idx = state.entries.findIndex((e) => e.uuid === uuid);
@@ -163,8 +177,9 @@ export class RamQueryIndex {
 
   /** Write-through (piece 6.9): the write path feeds the plaintext it just
    *  sealed — zero extra decrypt, same operation, never a stale read of
-   *  this instance's own writes. */
-  updateRow(uuid: string, values: Record<string, unknown>): void {
+   *  this instance's own writes. `version` stamps the entry so cross-instance
+   *  event replays arriving out of order discard themselves. */
+  updateRow(uuid: string, values: Record<string, unknown>, version?: bigint): void {
     for (const [key, value] of Object.entries(values)) {
       const state = this.states.get(key);
       if (!state) continue;
@@ -173,7 +188,7 @@ export class RamQueryIndex {
         continue;
       }
       if (!state.ready) continue; // cold index warms lazily — entries materialize at first touch
-      this.upsertEntry(state, uuid, value);
+      this.upsertEntry(state, uuid, value, version);
     }
   }
 
@@ -182,6 +197,7 @@ export class RamQueryIndex {
       if (!state.ready || !state.byUuid.has(uuid)) continue;
       const existing = state.byUuid.get(uuid);
       state.byUuid.delete(uuid);
+      state.versionByUuid.delete(uuid);
       const idx = state.entries.findIndex((e) => e.uuid === uuid);
       if (idx >= 0) state.entries.splice(idx, 1);
       if (typeof existing === "string" || typeof existing === "number" || typeof existing === "boolean") {
@@ -193,6 +209,48 @@ export class RamQueryIndex {
           if (list.length === 0) state.exact.delete(key);
         }
       }
+    }
+  }
+
+  /** Cross-instance coherence (piece 6.9): one row's ext state refetched
+   *  fresh and decrypted at the same edge — events are ciphertext-clean,
+   *  so the plaintext never travels the bus; each instance re-opens it in
+   *  its own trust domain. Version-stamped: out-of-order replays discard
+   *  themselves against newer entries. */
+  async refreshRow(uuid: string, version?: bigint): Promise<void> {
+    const activeCols = this.columns.filter((c) => {
+      const s = this.states.get(c.propertyKey);
+      return s && (s.ready || s.warming);
+    });
+    if (activeCols.length === 0) return;
+    const selectList = activeCols.map((c) => `${quoteIdent(c.sqlName)} AS ${quoteIdent(c.propertyKey)}`).join(", ");
+    const sql =
+      `SELECT ${quoteIdent("entity_uuid")} AS entity_uuid, ${selectList} ` +
+      `FROM ${quoteIdent(this.schema)}.${quoteIdent(this.tableName + "_pii")} ` +
+      `WHERE ${quoteIdent("entity_uuid")} = $1`;
+    const res = await this.ports.execute(sql, [uuid]);
+    const rawRows = res.rows as Array<Record<string, unknown>>;
+    if (rawRows.length === 0) {
+      // row absent from ext (purged, or every secured value null) — drop everywhere
+      this.dropRow(uuid);
+      return;
+    }
+    const rows: Array<Record<string, unknown>> = rawRows.map((r) => ({ ...r, uuid: r["entity_uuid"] as string }));
+    await openRowsSecuredInPlace({
+      schema: this.schema,
+      rows,
+      securedPropKeys: activeCols.map((c) => c.propertyKey),
+      custody: this.ports.custody,
+      execute: this.ports.execute,
+    });
+    deserializeSecuredScalarsInPlace(
+      rows,
+      activeCols.map((c) => c.propertyKey),
+      Object.fromEntries(activeCols.map((c) => [c.propertyKey, c.pgType])),
+    );
+    const row = rows[0]!;
+    for (const col of activeCols) {
+      this.updateRow(uuid, { [col.propertyKey]: row[col.propertyKey] }, version);
     }
   }
 
@@ -330,9 +388,14 @@ const registry = new Map<string, RamQueryIndex>();
 
 const registryKey = (schema: string, tableName: string): string => `${schema}${tableName}`;
 
-export function ramIndexRegister(schema: string, tableName: string, index: RamQueryIndex): void {
+export function ramIndexRegister(schema: string, tableName: string, index: RamQueryIndex, entityApiName?: string): void {
   registry.set(registryKey(schema, tableName), index);
+  if (entityApiName) entityAliasRegistry.set(entityApiName, { schema, tableName });
 }
+
+/** entity api-name → table coordinates — events carry the api name, the
+ *  registry is table-keyed (the write path knows tables, not entities) */
+const entityAliasRegistry = new Map<string, { schema: string; tableName: string }>();
 
 export function ramIndexFor(schema: string, tableName: string): RamQueryIndex | undefined {
   return registry.get(registryKey(schema, tableName));
@@ -348,10 +411,11 @@ export function ramIndexWriteThrough(
   tableName: string,
   subject: string,
   plaintextValues: Record<string, unknown>,
+  version?: bigint,
 ): void {
   const index = registry.get(registryKey(schema, tableName));
   if (!index) return;
-  index.updateRow(subject, plaintextValues);
+  index.updateRow(subject, plaintextValues, version);
 }
 
 /** Drop hook — row removal (hard delete / future oblio paths). */
@@ -359,4 +423,44 @@ export function ramIndexDropRow(schema: string, tableName: string, subject: stri
   const index = registry.get(registryKey(schema, tableName));
   if (!index) return;
   index.dropRow(subject);
+}
+
+
+/** Cross-instance event handler (piece 6.9) — the platform wiring feeds
+ *  every entity event of owned entities here. Ciphertext-clean events carry
+ *  no plaintext: the handler refetches + re-opens in this instance's own
+ *  trust domain. Cold/absent indexes skip — the lazy warm scans fresh state
+ *  anyway, so no coherence is ever lost by skipping. */
+export async function ramIndexHandleEntityEvent(input: {
+  schema: string;
+  tableName: string;
+  uuid: string;
+  action: string;
+  version?: bigint;
+}): Promise<void> {
+  const index = registry.get(registryKey(input.schema, input.tableName));
+  if (!index) return;
+  if (input.action === "delete" || input.action === "purge" || input.action === "bulk_delete" || input.action === "bulk_purge") {
+    index.dropRow(input.uuid);
+    return;
+  }
+  await index.refreshRow(input.uuid, input.version);
+}
+
+/** Event-envelope entry point (piece 6.9) — resolves the entity api name to
+ *  the table coordinates and delegates. Unknown/cold entities no-op: the
+ *  lazy warm scans fresh state, coherence is never lost by skipping. */
+export async function ramIndexHandleEntityEventByName(
+  entityApiName: string,
+  event: { uuid: string; action: string; version?: bigint },
+): Promise<void> {
+  const coords = entityAliasRegistry.get(entityApiName);
+  if (!coords) return;
+  await ramIndexHandleEntityEvent({
+    schema: coords.schema,
+    tableName: coords.tableName,
+    uuid: event.uuid,
+    action: event.action,
+    version: event.version,
+  });
 }

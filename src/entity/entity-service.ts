@@ -57,7 +57,7 @@ import { buildAuditableJoinsSelective } from "../audit/auditable-joins.js";
 import { renderDisplayTemplate, materializeDisplayTemplate, displayTemplateKeys } from "../query/display-template.js";
 import { RamQueryIndex, ramIndexRegister } from "../query/ram-index.js";
 import { getSchemaDomain } from "../meta/schema-domain.js";
-import { lookupEntityService, registerEntityService } from "./entity-registry.js";
+import { lookupEntityService, registerEntityService, entityApiName } from "./entity-registry.js";
 import { AuditLogEntity } from "../audit/audit-log-entity.js";
 import { UserProfileRefEntity } from "../entities/user-profile-ref-entity.js";
 import { ServiceRegistryRefEntity } from "../entities/service-registry-ref-entity.js";
@@ -899,7 +899,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       })),
       { custody: ports.custody, execute: ports.execute },
     );
-    ramIndexRegister(meta.tableSchema, meta.tableName, ramIndexInstance);
+    ramIndexRegister(meta.tableSchema, meta.tableName, ramIndexInstance, entityApiName(cfg.entity));
     return ramIndexInstance;
   };
   /** SQL-plane substring wrapping parity: LIKE/ILIKE string values without
@@ -1491,6 +1491,22 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       );
     }
     return s as "EXCLUDED" | "INCLUDED" | "ONLY";
+  }
+
+  // Boot-warm in background (piece 6.7): hot columns scan in at service
+  // start, never blocking boot — the first secured query never pays the
+  // cold-scan latency. Chunked by construction (event-loop reactive);
+  // a failure leaves the index cold and the lazy first-touch warm is the
+  // identical scan — self-healing, never a boot dependency.
+  if (hotSecuredCols.length > 0) {
+    void (async () => {
+      try {
+        const index = ensureRamIndex();
+        for (const c of hotSecuredCols) await index.warmColumn(c.propertyKey);
+      } catch {
+        // cold index self-heals at first touch — never a boot failure
+      }
+    })();
   }
 
   return {
