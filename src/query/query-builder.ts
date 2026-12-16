@@ -517,6 +517,12 @@ export function buildSelectQuery(input: SelectQueryInput): SqlQuery {
   const w = new ParamWriter();
   const baseTable = qTable(input.entity, input.tableName);
 
+  // FLE query-oracle enforcement (piece 5): filter/sort on secured columns
+  // fails fast typed — before ANY SQL shape is emitted, the exists fast-path
+  // included (it used to early-return ahead of this guard: a raw missing-column
+  // SQL error escaped instead of the typed refusal — hole closed 2026-12-16).
+  fleAssertNoSecuredQueryRefs(input.entity, input.filters, input.sorting);
+
   if (input.exists) {
     const existsJoins = renderJoins(input.joins, input.entity, input.tableName);
     const existsWhere = renderWhere(w, input.entity, input.deletedRecords, input.filters, input.tableName);
@@ -533,10 +539,6 @@ export function buildSelectQuery(input: SelectQueryInput): SqlQuery {
   // The vector param is bound first so the score projection and the ORDER
   // BY share the same `$n::vector` placeholder.
   const vecParam = input.vectorOrder ? w.add(input.vectorOrder.vectorLiteral) : null;
-
-  // FLE query-oracle enforcement (piece 5): filter/sort on secured columns
-  // fails fast typed — before any SQL is emitted.
-  fleAssertNoSecuredQueryRefs(input.entity, input.filters, input.sorting);
 
   const projection = renderProjection(input.entity, input.fields, input.joins, input.tableName, w);
 

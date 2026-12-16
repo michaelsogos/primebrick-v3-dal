@@ -1658,10 +1658,32 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async checkExists(conditions) {
-      const exprs = translateFilterConditions(cfg.entity, conditions, {
-        allowedFields: new Set(
-          Object.values(getEntityPersistenceMeta(cfg.entity).columns).map((c) => c.propertyKey),
-        ),
+      // Secured unique groups probe through the RAM query index — the only
+      // query plane a secured column has (piece 6 ratified; ciphertext is
+      // never SQL-queryable). Probe semantics are conjunctive by contract:
+      // the upstream validator enforces `=` on every group member, so the
+      // per-column uuid sets INTERSECT. The intersection re-enters SQL as
+      // one synthetic `uuid IN` condition — the identical composition the
+      // list planner uses, so mixed groups (secured + plaintext members)
+      // stay exact by construction. Empty intersection means no alive row
+      // can match: the honest false, never a SQL error on ciphertext.
+      const securedConds = conditions.filter((f) => hotSecuredKeys.has(f.field));
+      const plainConds = conditions.filter((f) => !hotSecuredKeys.has(f.field));
+      if (securedConds.length > 0) {
+        const index = ensureRamIndex();
+        const sets: Array<Set<string>> = [];
+        for (const cond of securedConds) {
+          sets.push(await index.evaluate(cond.field, cond.op, wrapSubstringLike(cond.op, cond.value)));
+        }
+        const combined = combineUuidSets(sets, "AND");
+        if (combined.size === 0) return false;
+        plainConds.push({ field: "uuid", op: "IN", value: [...combined] });
+      }
+      const exprs = translateFilterConditions(cfg.entity, plainConds, {
+        allowedFields: new Set([
+          ...Object.values(getEntityPersistenceMeta(cfg.entity).columns).map((c) => c.propertyKey),
+          "uuid",
+        ]),
       });
       if (!exprs) {
         throw new ValidationError(
