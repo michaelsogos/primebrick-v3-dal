@@ -4305,7 +4305,7 @@ SELECT * FROM w`;
       ? `,
 fle_shred AS (
   UPDATE ${quoteIdent(meta.tableSchema)}."crypto_keys" SET wrapped_dek = NULL, destroyed_at = now()
-  WHERE subject_id IN (SELECT "uuid" FROM w) AND destroyed_at IS NULL
+  WHERE subject_id IN (SELECT "uuid"::text FROM w) AND destroyed_at IS NULL
 )`
       : "";
     const sql = `WITH ${this.buildGuardCte(table, matchConds, 1, matchWhere, "hardDelete")},
