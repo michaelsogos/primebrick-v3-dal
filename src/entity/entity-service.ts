@@ -55,6 +55,7 @@ import {
 } from "../query/dsl.js";
 import { buildAuditableJoinsSelective } from "../audit/auditable-joins.js";
 import { renderDisplayTemplate, materializeDisplayTemplate, displayTemplateKeys } from "../query/display-template.js";
+import { RamQueryIndex, ramIndexRegister } from "../query/ram-index.js";
 import { getSchemaDomain } from "../meta/schema-domain.js";
 import { lookupEntityService, registerEntityService } from "./entity-registry.js";
 import { AuditLogEntity } from "../audit/audit-log-entity.js";
@@ -868,6 +869,63 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
    *  in memory — the audit-delta-refs precedent generalized. */
   const selfDisplaySecured = cfg.display != null
     && displayTemplateKeys(cfg.display).some((k) => meta.columns[k]?.fieldSecured === true);
+
+  /** RAM query index (piece 6 ratified) — the ONLY query plane for hot
+   *  secured columns. Lazy-constructed at first secured query; registered
+   *  process-locally so the repository write-through feeds it. Completeness
+   *  invariant by construction: pre-warm writes ride the scan, post-warm
+   *  writes ride the write-through. */
+  const hotSecuredCols = Object.values(meta.columns).filter(
+    (c) => c.fieldSecured === true && c.securedHot === true,
+  );
+  const hotSecuredKeys = new Set(hotSecuredCols.map((c) => c.propertyKey));
+  let ramIndexInstance: RamQueryIndex | null = null;
+  const ensureRamIndex = (): RamQueryIndex => {
+    if (ramIndexInstance) return ramIndexInstance;
+    const active = repo as import("../repository/repository.js").Repository;
+    const ports = active.fleDecryptPorts?.();
+    if (!ports) {
+      throw new Error(
+        `FLE query-plane: ${meta.entityClassName} carries hot secured columns but no custody port is configured — the RAM index cannot warm`,
+      );
+    }
+    ramIndexInstance = new RamQueryIndex(
+      meta.tableSchema,
+      meta.tableName,
+      hotSecuredCols.map((c) => ({
+        propertyKey: c.propertyKey,
+        sqlName: c.sqlName,
+        pgType: c.pgType ?? c.inferredPgType,
+      })),
+      { custody: ports.custody, execute: ports.execute },
+    );
+    ramIndexRegister(meta.tableSchema, meta.tableName, ramIndexInstance);
+    return ramIndexInstance;
+  };
+  /** SQL-plane substring wrapping parity: LIKE/ILIKE string values without
+   *  `%` are wrapped as `%value%` by the SQL filter translation — the index
+   *  evaluation applies the identical wrapping so the two planes answer
+   *  the same question. */
+  const wrapSubstringLike = (op: string, value: unknown): unknown => {
+    const upper = op.toUpperCase();
+    if ((upper === "ILIKE" || upper === "LIKE") && typeof value === "string" && !value.includes("%")) {
+      return `%${value}%`;
+    }
+    return value;
+  };
+  const combineUuidSets = (sets: Array<Set<string>>, connector: string): Set<string> => {
+    if (sets.length === 0) return new Set();
+    if (connector.toUpperCase() === "OR") {
+      const out = new Set<string>();
+      for (const s of sets) for (const u of s) out.add(u);
+      return out;
+    }
+    const out = new Set<string>(sets[0]);
+    for (const s of sets.slice(1)) {
+      for (const u of [...out]) if (!s.has(u)) out.delete(u);
+    }
+    return out;
+  };
   /** Domain `@Ref` display joins — every ref column whose target entity
    *  resolved inside this service's registry gets a LEFT JOIN projecting
    *  `{key}_name` off the target's OWN display template (the same
@@ -1213,7 +1271,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     }
   };
 
-  function buildListFilters(q: EntityListQuery): FilterExpr[] {
+  async function buildListFilters(q: EntityListQuery): Promise<FilterExpr[]> {
     const filters: FilterExpr[] = [];
 
     if (cfg.list.extraFilters) {
@@ -1263,39 +1321,101 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         filters.push(Filter.group([Filter.raw("1", "=", "0")], "AND"));
       } else {
         const looksLikeUuid = UUID_RE.test(raw);
-        const ors = fields
-          .filter((f) => allowed.has(f))
-          .flatMap((f) => {
-            if (f === "uuid") {
-              return looksLikeUuid
-                ? [Filter.fieldValue(field(cfg.entity, "uuid" as never), "=", raw, "OR")]
-                : [Filter.fieldValue(field(cfg.entity, "uuid" as never), "ILIKE", needle, "OR")];
-            }
-            const nameJoin = nameJoins.get(f);
-            if (nameJoin) {
-              // Joined-name search resolves the join's display expression —
-              // the searchable surface — COALESCE'd onto the raw column
-              // value (same fallback as the `*_name` projection; a uuid
-              // column cannot serve ILIKE directly → 42883).
-              return [Filter.expr(
-                { sql: `COALESCE(${nameJoin.sql}, ${selfRef}."${f}"::text)` },
-                "ILIKE",
-                { sql: "? ESCAPE '#'", params: [needle] },
-                "OR",
-              )];
-            }
-            return [Filter.fieldValue(field(cfg.entity, f as never), "ILIKE", needle, "OR")];
-          });
-        if (ors.length) filters.push(Filter.group(ors, "OR"));
+        const ors: FilterExpr[] = [];
+        const securedSearchKeys: string[] = [];
+        for (const f of fields.filter((f) => allowed.has(f))) {
+          if (f === "uuid") {
+            ors.push(
+              looksLikeUuid
+                ? Filter.fieldValue(field(cfg.entity, "uuid" as never), "=", raw, "OR")
+                : Filter.fieldValue(field(cfg.entity, "uuid" as never), "ILIKE", needle, "OR"),
+            );
+            continue;
+          }
+          const nameJoin = nameJoins.get(f);
+          if (nameJoin) {
+            // Joined-name search resolves the join's display expression —
+            // the searchable surface — COALESCE'd onto the raw column
+            // value (same fallback as the `*_name` projection; a uuid
+            // column cannot serve ILIKE directly → 42883).
+            ors.push(Filter.expr(
+              { sql: `COALESCE(${nameJoin.sql}, ${selfRef}."${f}"::text)` },
+              "ILIKE",
+              { sql: "? ESCAPE '#'", params: [needle] },
+              "OR",
+            ));
+            continue;
+          }
+          if (hotSecuredKeys.has(f)) {
+            // RAM query index plane (piece 6): the ciphertext can never be
+            // ILIKE'd in SQL — the secured branches leave the SQL OR-group
+            // and evaluate in RAM; their matches re-enter as ONE uuid-IN
+            // branch inside the same OR, so cross-plane semantics stay a
+            // plain union — exact SQL truth, never an approximation.
+            securedSearchKeys.push(f);
+            continue;
+          }
+          ors.push(Filter.fieldValue(field(cfg.entity, f as never), "ILIKE", needle, "OR"));
+        }
+        if (securedSearchKeys.length > 0) {
+          const index = ensureRamIndex();
+          const union = new Set<string>();
+          for (const key of securedSearchKeys) {
+            for (const u of await index.evaluate(key, "ILIKE", needle)) union.add(u);
+          }
+          if (union.size > 0) {
+            ors.push(Filter.fieldValue(field(cfg.entity, "uuid" as never), "IN", [...union], "OR"));
+          }
+        }
+        if (ors.length) {
+          filters.push(Filter.group(ors, "OR"));
+        } else if (securedSearchKeys.length > 0) {
+          // scope entirely secured + zero matches — the honest empty answer,
+          // never an unfiltered match-all
+          filters.push(Filter.group([Filter.raw("1", "=", "0")], "AND"));
+        }
       }
     }
 
     if (q.filters && q.filters.length > 0) {
-      const translated = translateFilterConditions(cfg.entity, q.filters, {
-        allowedFields: allowedFilterFields,
-        connector: q.connector ?? "AND",
-      });
-      if (translated) filters.push(...translated);
+      const securedConds = q.filters.filter((f) => hotSecuredKeys.has(f.field));
+      const plainConds = q.filters.filter((f) => !hotSecuredKeys.has(f.field));
+      // RAM query index plane: evaluate every secured condition in RAM with
+      // SQL-operator fidelity, combine per the group connector, and inject
+      // the result as ONE synthetic `uuid IN` condition INSIDE the single
+      // translation — connector composition (AND/OR) stays in the one
+      // chokepoint, exact by construction, never a regrouping.
+      let impossibleSecured = false;
+      let syntheticUuidCond: { field: string; op: string; value: unknown } | null = null;
+      if (securedConds.length > 0) {
+        const index = ensureRamIndex();
+        const connector = (q.connector ?? "AND").toUpperCase();
+        const sets: Array<Set<string>> = [];
+        for (const cond of securedConds) {
+          sets.push(await index.evaluate(cond.field, cond.op, wrapSubstringLike(cond.op, cond.value)));
+        }
+        const combined = combineUuidSets(sets, connector);
+        if (combined.size > 0) {
+          syntheticUuidCond = { field: "uuid", op: "IN", value: [...combined] };
+        } else if (connector !== "OR") {
+          impossibleSecured = true; // AND with empty secured intersection — the honest empty answer
+        }
+      }
+      if (impossibleSecured) {
+        filters.push(Filter.group([Filter.raw("1", "=", "0")], "AND"));
+      } else {
+        const conditions = [
+          ...plainConds,
+          ...(syntheticUuidCond ? [syntheticUuidCond] : []),
+        ];
+        if (conditions.length > 0) {
+          const translated = translateFilterConditions(cfg.entity, conditions, {
+            allowedFields: new Set([...allowedFilterFields, "uuid"]),
+            connector: q.connector ?? "AND",
+          });
+          if (translated) filters.push(...translated);
+        }
+      }
     }
 
     return filters;
@@ -1385,11 +1505,56 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       assertSortableKey(sort_key);
 
       const shape = buildListShape();
+
+      // ── RAM index plane: secured sort keys (piece 6) ─────────────────
+      // SQL can never order ciphertext — when the sort key is a hot secured
+      // column the ordering comes from the index. Execution: the SQL plane
+      // narrows the rows (uuid-IN injections + plaintext predicates +
+      // deleted composition, no pagination), the index orders the survivors,
+      // the page slices in memory. Decrypt stays page-bounded (piece 5).
+      if (hotSecuredKeys.has(sort_key)) {
+        const index = ensureRamIndex();
+        const filters = await buildListFilters(q);
+        const allRows = (await repo.findAll(cfg.entity, shape.fields as never, {
+          filters,
+          deletedRecords: coerceDeletedRecords(q.deleted_records),
+          joins: shape.joins,
+          groupBy: shape.groupBy,
+        } as never)) as unknown as Array<Record<string, unknown>>;
+        const rows = allRows ?? [];
+        const survivors = new Set(rows.map((r) => String(r["uuid"])));
+        const orderedUuids = await index.sortUuids(sort_key, sort_dir as "ASC" | "DESC", survivors);
+        const position = new Map(orderedUuids.map((u, i) => [u, i]));
+        rows.sort((a, b) => {
+          const pa = position.get(String(a["uuid"])) ?? Number.MAX_SAFE_INTEGER;
+          const pb = position.get(String(b["uuid"])) ?? Number.MAX_SAFE_INTEGER;
+          return pa - pb;
+        });
+        const total = rows.length;
+        const start = (page - 1) * page_size;
+        const pageRows = rows.slice(start, start + page_size);
+        if (pageRows.length === 0 && page > 1 && total > 0) {
+          const last_page = Math.ceil(total / page_size);
+          throw new PageOutOfRangeError(
+            `Invalid page ${page} — ${total} record(s) fit ${last_page} page(s)`,
+            { page, last_page, total },
+          );
+        }
+        await decryptSecuredRows(pageRows);
+        await resolveSecuredDisplayNames(pageRows);
+        return {
+          rows: pageRows.map((r) => toDto(r)) as unknown as TEntity[],
+          page,
+          page_size,
+          total: BigInt(total),
+        };
+      }
+
       // Joined-name sort orders on the projected `*_name` display column
       // (the sorted surface the FE shows), not the raw uuid.
       const sortNameJoin = nameJoinsFor(shape.joins).get(sort_key);
       const findOptions = {
-        filters: buildListFilters(q),
+        filters: await buildListFilters(q),
         sorting: [
           sortNameJoin
             ? Sort.byAlias(sortNameJoin.nameAlias, sort_dir)
@@ -1734,7 +1899,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         cfg.entity,
         shape.fields as never,
         {
-          filters: buildListFilters(q),
+          filters: await buildListFilters(q),
           sorting: [Sort.by(field(cfg.entity, sort_key as never), sort_dir)],
           deletedRecords: coerceDeletedRecords(q.deleted_records),
           joins: shape.joins,

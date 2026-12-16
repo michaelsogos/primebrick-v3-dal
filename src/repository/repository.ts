@@ -88,6 +88,7 @@ import {
   type SecuredWriteValue,
   type SealedExtValues,
 } from "../crypto/field-write-path.js";
+import { ramIndexWriteThrough } from "../query/ram-index.js";
 import { FleSubjectRequiredError } from "../crypto/field-key-custody.js";
 import { calculateDelta, calculateDeltaWithForcedFields } from "../audit/delta-calculator.js";
 import { entityApiName } from "../entity/entity-registry.js";
@@ -2312,6 +2313,16 @@ SELECT ins.* FROM ins WHERE NOT EXISTS (SELECT 1 FROM raised)`;
         sealed: fleSealed,
         execute,
       });
+      // RAM query index write-through (piece 6.9): the plaintext is already
+      // in hand at seal time — zero extra decrypt, same operation. Eager
+      // by design: phantom entries never surface (final rows always come
+      // through SQL composition), missing entries would make queries lie.
+      ramIndexWriteThrough(
+        meta.tableSchema,
+        options.tableName ?? meta.tableName,
+        subject,
+        Object.fromEntries(fleSecured.map((s) => [s.propertyKey, s.value])),
+      );
     }
 
     // Write audit if port is injected (skipped when the row was a no-op conflict)
@@ -3699,6 +3710,13 @@ SELECT * FROM upd`;
         sealed: fleUpdateSealed,
         execute,
       });
+      // RAM query index write-through — same contract as the create path.
+      ramIndexWriteThrough(
+        meta.tableSchema,
+        meta.tableName,
+        subject,
+        Object.fromEntries(fleUpdateSecured.map((s) => [s.propertyKey, s.value])),
+      );
     }
 
     // Write audit log (fire-and-forget)

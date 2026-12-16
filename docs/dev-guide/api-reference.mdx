@@ -776,6 +776,86 @@ Code: `PAGE_OUT_OF_RANGE`. TS-originated. HTTP 400.
 | message | `string` |  |
 | detail | `unknown` |  |
 
+### `RamQueryIndex`
+
+#### `RamQueryIndex(schema, tableName, columns, ports)`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| schema | `string` |  |
+| tableName | `string` |  |
+| columns | `RamIndexColumn[]` |  |
+| ports | `RamIndexPorts` |  |
+
+#### `RamQueryIndex.hasColumn(propertyKey): boolean`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| propertyKey | `string` |  |
+
+#### `RamQueryIndex.columnKeys(): string[]`
+
+#### `RamQueryIndex.warmColumn(propertyKey): Promise<void>`
+
+Lazy warm (piece 6.7): scan the ext artifact once per column, decrypt
+ at the same edge the read path uses, chunked with yield — the sync
+ crypto blocks the event-loop, chunking keeps it reactive. Concurrent
+ warms of the same column share one in-flight scan.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| propertyKey | `string` |  |
+
+#### `RamQueryIndex.updateRow(uuid, values)`
+
+Write-through (piece 6.9): the write path feeds the plaintext it just
+ sealed — zero extra decrypt, same operation, never a stale read of
+ this instance's own writes.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| uuid | `string` |  |
+| values | `Record<string, unknown>` |  |
+
+#### `RamQueryIndex.dropRow(uuid)`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| uuid | `string` |  |
+
+#### `RamQueryIndex.evaluate(propertyKey, op, value): Promise<Set<string>>`
+
+Evaluate one predicate against one column — SQL semantics faithfully:
+ NULL never matches a value predicate (tri-state), `=` byte-exact,
+ LIKE/ILIKE full pattern semantics, comparisons type-aware.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| propertyKey | `string` |  |
+| op | `string` |  |
+| value | `unknown` |  |
+
+#### `RamQueryIndex.sortUuids(propertyKey, dir, candidates): Promise<string[]>`
+
+Sort ordering for secured sort keys — PG null semantics: NULLS LAST
+ for ASC, NULLS FIRST for DESC (nulls sort as the largest value).
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| propertyKey | `string` |  |
+| dir | `"ASC" \| "DESC"` |  |
+| candidates | `Set<string>` |  |
+
+#### `RamQueryIndex.scanFragment(propertyKey, needleLowered): Promise<Set<string>>`
+
+Fragment-scan helper for the search plane — substring semantics on the
+ lowercased form (ILIKE contains), one pass per column.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| propertyKey | `string` |  |
+| needleLowered | `string` |  |
+
 ### `ReasonOrphaningError`
 
 Reason-vocabulary write refused because it would orphan an active
@@ -2528,6 +2608,21 @@ sent as the initial SSE `snapshot` event on connect.
 | editors | `PresenceEntry[]` | Users in EDITING status. |
 | changed | `EntityChangedMarker \| null` | Most recent server-side change marker, or null if none in the TTL window. |
 | current_version | `number` | Current `version` of the entity (read from DB on snapshot build). |
+
+### `RamIndexColumn`
+
+| Field | Type | Description |
+|-------|------|-------------|
+| propertyKey | `string` |  |
+| sqlName | `string` |  |
+| pgType | `string` |  |
+
+### `RamIndexPorts`
+
+| Field | Type | Description |
+|-------|------|-------------|
+| custody | `FieldKeyCustodyPort` |  |
+| execute | `(sql: string, params: unknown[]) => Promise<{ rows: unknown[] }>` |  |
 
 ### `ReasonCondition`
 
@@ -6852,6 +6947,46 @@ does not include `public` fails `resolveEntitySchema` at boot
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | ident | `string` |  |
+
+### `ramIndexDropRow(schema, tableName, subject): void`
+
+Drop hook — row removal (hard delete / future oblio paths).
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| schema | `string` |  |
+| tableName | `string` |  |
+| subject | `string` |  |
+
+### `ramIndexFor(schema, tableName): RamQueryIndex \| undefined`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| schema | `string` |  |
+| tableName | `string` |  |
+
+### `ramIndexRegister(schema, tableName, index): void`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| schema | `string` |  |
+| tableName | `string` |  |
+| index | `RamQueryIndex` |  |
+
+### `ramIndexWriteThrough(schema, tableName, subject, plaintextValues): void`
+
+Write-through hook — called by the repository write paths with the
+ plaintext values they just sealed, inside the same operation. Safe
+ direction by construction: a phantom entry (rolled-back tx) never
+ surfaces as data because final rows always come through SQL composition;
+ a missing entry would make queries lie — so the update is eager.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| schema | `string` |  |
+| tableName | `string` |  |
+| subject | `string` |  |
+| plaintextValues | `Record<string, unknown>` |  |
 
 ### `reasonGraphTableName(ownerTable, parentFieldSqlName): string`
 

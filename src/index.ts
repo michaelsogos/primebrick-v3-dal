@@ -414,3 +414,4 @@ export {
 export type { FieldKeyCustodyPort } from "./crypto/field-key-custody.js";
 export { FleCustodyNotConfiguredError, FleSubjectRequiredError } from "./crypto/field-key-custody.js";
 export { sealFieldValue, openFieldValue } from "./crypto/field-seal.js";
+export * from "./query/ram-index.js";
