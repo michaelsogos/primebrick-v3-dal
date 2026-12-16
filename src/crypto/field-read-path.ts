@@ -10,7 +10,7 @@
 
 import { extJsonParse } from "@primebrick/core";
 import { openFieldValue } from "./field-seal.js";
-import { FleCustodyNotConfiguredError, type FieldKeyCustodyPort } from "./field-key-custody.js";
+import { FleCustodyNotConfiguredError, isFleKeyDestroyed, type FieldKeyCustodyPort } from "./field-key-custody.js";
 
 const ENC_PREFIX = "enc:v1:";
 
@@ -48,7 +48,20 @@ export async function openRowsSecuredInPlace(input: OpenRowsInput): Promise<void
     }
     const subject = row["uuid"];
     if (typeof subject !== "string" || subject.length === 0) continue;
-    const dek = await custody.resolveDek({ schema, subject, execute });
+    let dek: Buffer;
+    try {
+      dek = await custody.resolveDek({ schema, subject, execute });
+    } catch (err) {
+      if (isFleKeyDestroyed(err)) {
+        // erased = absence by physics (piece 7 ratified): the subject's key
+        // is destroyed, so the secured properties do not exist — not null,
+        // not masked, not sentinel — ABSENT, for every viewer including
+        // full-grant. The row survives as a business shell.
+        for (const key of securedPropKeys) delete row[key];
+        continue;
+      }
+      throw err;
+    }
     for (const key of securedPropKeys) {
       const v = row[key];
       if (typeof v === "string" && v.startsWith(ENC_PREFIX)) {

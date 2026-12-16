@@ -4241,12 +4241,27 @@ SELECT * FROM w`;
     }
 
     const ret = buildReturningClause(entity, options.returning);
+    // FLE purge shredding (piece 9 ratified): purging a secured record destroys
+    // its key in the SAME atomic statement — data-modifying CTEs share one
+    // snapshot and commit together by construction, so a purge can never
+    // leave a decryptable orphan behind. The CTE fires only for entities
+    // carrying secured columns; schemas hosting them carry crypto_keys by
+    // the FLE schema-diff contract. "uuid" is always present in w:
+    // buildReturningClause emits it visible (default) or hidden (fields).
+    const hasSecuredColumns = Object.values(meta.columns).some((c) => c.fieldSecured === true);
+    const shredCte = hasSecuredColumns
+      ? `,
+fle_shred AS (
+  UPDATE ${quoteIdent(meta.tableSchema)}."crypto_keys" SET wrapped_dek = NULL, destroyed_at = now()
+  WHERE subject_id IN (SELECT "uuid" FROM w) AND destroyed_at IS NULL
+)`
+      : "";
     const sql = `WITH ${this.buildGuardCte(table, matchConds, 1, matchWhere, "hardDelete")},
 w AS (
   DELETE FROM ${table} ${whereClause}
     AND NOT EXISTS (SELECT 1 FROM guard)
   ${ret.clause}
-)
+)${shredCte}
 SELECT * FROM w`;
     const result = await this.db.query(sql, values);
 

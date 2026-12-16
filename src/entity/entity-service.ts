@@ -1252,7 +1252,17 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         `FLE audit read-path: ${meta.entityClassName} deltas carry ciphertext but no custody port is configured — ciphertext must never reach the wire`,
       );
     }
-    const dek = await ports.custody.resolveDek({ schema: meta.tableSchema, subject, execute: ports.execute });
+    let dek: Buffer | null = null;
+    try {
+      dek = await ports.custody.resolveDek({ schema: meta.tableSchema, subject, execute: ports.execute });
+    } catch (err) {
+      const { isFleKeyDestroyed } = await import("../crypto/field-key-custody.js");
+      if (!isFleKeyDestroyed(err)) throw err;
+      // shredded key (piece 7 ratified): the FACTS of history survive, the
+      // historical VALUES are unreadable for anyone — same erasure shape
+      // the per-delta catch already uses.
+      dek = null;
+    }
     const { openFieldValue } = await import("../crypto/field-seal.js");
     for (const delta of deltas) {
       for (const key of securedPropKeys) {
@@ -1260,9 +1270,13 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         if (!carriesCipher(change)) continue;
         const obj = change as Record<string, unknown>;
         try {
-          for (const vk of ["new", "old"] as const) {
-            const v = obj[vk];
-            if (typeof v === "string" && v.startsWith(ENC)) obj[vk] = openFieldValue(dek, v);
+          if (dek === null) {
+            delta[key] = {};
+          } else {
+            for (const vk of ["new", "old"] as const) {
+              const v = obj[vk];
+              if (typeof v === "string" && v.startsWith(ENC)) obj[vk] = openFieldValue(dek, v);
+            }
           }
         } catch {
           delta[key] = {};

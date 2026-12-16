@@ -30,6 +30,31 @@ export interface FieldKeyCustodyPort {
   }): Promise<Buffer>;
 }
 
+/** The subject's DEK was destroyed (crypto-shredding — piece 9): every
+ *  ciphertext of the subject is permanently unreadable BY PHYSICS. Read
+ *  paths absorb this into property absence — erased means the property
+ *  does not exist on the wire, for anyone, including full-grant viewers:
+ *  never an error surface, never a sentinel value. The port owner defines
+ *  the contract here so dal read paths recognize destruction structurally
+ *  (), robust across bundle boundaries. */
+export class FleKeyDestroyedError extends Error {
+  readonly code = "FLE_KEY_DESTROYED";
+  constructor(message: string) {
+    super(message);
+    this.name = "FleKeyDestroyedError";
+  }
+}
+
+/** Structural recognition — instanceof is unreliable across duplicated
+ *  module instances (workspace links, bundled remotes); the codified
+ *  shape is the contract. */
+export function isFleKeyDestroyed(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    (err as { code?: string }).code === "FLE_KEY_DESTROYED"
+  );
+}
+
 /** The write-path found secured columns but no custody port was injected
  *  at bootstrap — fail-closed by construction: sealing is impossible, so
  *  the write is impossible. Codified for the RFC7807 surface. */

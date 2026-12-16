@@ -139,6 +139,9 @@ export class RamQueryIndex {
       const CHUNK = 2000;
       for (let i = 0; i < rows.length; i += CHUNK) {
         for (const row of rows.slice(i, i + CHUNK)) {
+          // shredded rows (key destroyed — the decrypt seam absorbs them into
+          // absence): never indexed — their plaintext no longer exists anywhere.
+          if (!(propertyKey in row)) continue;
           this.upsertEntry(state, row.uuid as string, (row as Record<string, unknown>)[propertyKey]);
         }
         if (i + CHUNK < rows.length) await new Promise((r) => setImmediate(r));
@@ -258,6 +261,14 @@ export class RamQueryIndex {
       Object.fromEntries(activeCols.map((c) => [c.propertyKey, c.pgType])),
     );
     const row = rows[0]!;
+    // shredded rows (piece 9): the subject key is destroyed, so the decrypt
+    // seam absorbed every secured prop into absence — the correct index state
+    // is REMOVAL, never an update with undefined ghosts. One key per subject
+    // makes shredding indiscriminate: any absent active prop means shredded.
+    if (activeCols.some((c) => !(c.propertyKey in row))) {
+      this.dropRow(uuid);
+      return;
+    }
     for (const col of activeCols) {
       this.updateRow(uuid, { [col.propertyKey]: row[col.propertyKey] }, version);
     }
