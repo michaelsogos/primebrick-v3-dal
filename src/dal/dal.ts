@@ -705,6 +705,16 @@ export class Dal {
           void this.eventPort
             ?.emit(draft)
             .catch((err) => logger.error("[DAL Entity Event Error]", { error: err instanceof Error ? err.message : String(err) }));
+          // Local RAM-index coherence is SYNCHRONOUS (piece 9 ratified for
+          // the oblivion chain, correct for every write): the plaintext of a
+          // just-shredded row must not survive one instant longer than the
+          // keys in this process — waiting for the NATS echo would leave a
+          // window. The echo still arrives and re-applies idempotently.
+          try {
+            await this.ramIndexEventHandler(draft.event);
+          } catch (err) {
+            logger.error("[DAL RAM Index Sync Error]", { error: err instanceof Error ? err.message : String(err) });
+          }
         }
         return result;
       } catch (err) {

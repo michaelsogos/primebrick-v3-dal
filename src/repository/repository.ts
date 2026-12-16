@@ -658,6 +658,58 @@ export class Repository {
   }
 
   /**
+   * Oblivion primitive (piece 9 ratified — the platform provides the
+   * batch-destroy primitive, target-set-agnostic; the DOMAIN op resolves
+   * the chain and owns the transaction boundary). For every target row:
+   * destroys the per-record key (indiscriminate per-row shredding — the key
+   * dying evaporates every secured value of the row together) and stamps
+   * anonymized_at with the concurrency-coherent version bump. Executes on
+   * this repository's own channel — inside `dal.transaction` the tx-scoped
+   * repo makes destruction+stamping+audit atomic by construction.
+   *
+   * Rows whose key never existed (no secured writes yet) are legitimate
+   * no-ops — the UPDATE simply matches nothing. Soft-deleted rows are
+   * targets like any other: the trash is not oblivion.
+   */
+  async obliviateRows(
+    targets: Array<{ entityClass: EntityClass; uuid: string }>,
+    options: { actor: string },
+  ): Promise<void> {
+    for (const t of targets) {
+      const meta = getEntityPersistenceMeta(t.entityClass);
+      const qualified = getQualifiedTableName(t.entityClass);
+      // 1. key destruction — indiscriminate per-row shredding: the per-record
+      //    key dying evaporates every secured value of the row together, by
+      //    construction. Rows whose key never existed (no secured writes yet)
+      //    are legitimate no-ops.
+      await this.db.query(
+        `UPDATE ${quoteIdent(meta.tableSchema)}."crypto_keys" SET wrapped_dek = NULL, destroyed_at = now() WHERE subject_id = $1 AND destroyed_at IS NULL`,
+        [t.uuid],
+      );
+      // 2. anonymized_at stamping with the concurrency-coherent version bump —
+      //    on every chain row, satellites included: the shield-x rendering
+      //    rule reads the row being rendered.
+      await this.db.query(
+        `UPDATE ${qualified} SET anonymized_at = now(), updated_at = now(), version = version + 1 WHERE uuid = $1`,
+        [t.uuid],
+      );
+      // 3. entity event — the propagation contract is the ordinary write one:
+      //    other instances refresh the row, the seam absorbs the shredded
+      //    values into absence, the RAM index drops it by itself. No diff is
+      //    carried — shredded rows are never diffed (and never need to be:
+      //    subscribers re-read). Inside dal.transaction the draft buffers and
+      //    drains post-COMMIT, so the event never precedes its durable write.
+      this.emitEntityEvent(t.entityClass, meta, { actor: options.actor } as never, {
+        action: "update",
+        uuid: t.uuid,
+        before: null,
+        after: null,
+        delta: null,
+      });
+    }
+  }
+
+  /**
    * FLE read-path ports (piece 5) — the entity-service decrypt edge resolves
    * per-subject DEKs through the same custody port the write path uses, on
    * the plain pool read channel (reads need no tx). Internal surface for

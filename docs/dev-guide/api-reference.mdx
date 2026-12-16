@@ -637,6 +637,26 @@ The write-path found secured columns but no custody port was injected
 |-----------|------|-------------|
 | message | `string` |  |
 
+### `FleKeyDestroyedError`
+
+The subject's DEK was destroyed (crypto-shredding — piece 9): every
+ ciphertext of the subject is permanently unreadable BY PHYSICS. Read
+ paths absorb this into property absence — erased means the property
+ does not exist on the wire, for anyone, including full-grant viewers:
+ never an error surface, never a sentinel value. The port owner defines
+ the contract here so dal read paths recognize destruction structurally
+ (), robust across bundle boundaries.
+
+| Property | Type | Description |
+|----------|------|-------------|
+| code | `"FLE_KEY_DESTROYED"` |  |
+
+#### `FleKeyDestroyedError(message)`
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| message | `string` |  |
+
 ### `FleSecuredQueryError`
 
 FLE read-path — a filter/sort/reference touches a `@FieldSecured` column
@@ -940,6 +960,26 @@ means "the row existed when you read it but is now gone".
 | fleCustody | `FieldKeyCustodyPort` | FLE custody port (piece 4 Q4.3) — injected from DalConfig, threaded
  into every tx-scoped clone of this repo. Absent means: any write
  touching secured columns fails closed at write-time. |
+
+#### `Repository.obliviateRows(targets, options): Promise<void>`
+
+Oblivion primitive (piece 9 ratified — the platform provides the
+batch-destroy primitive, target-set-agnostic; the DOMAIN op resolves
+the chain and owns the transaction boundary). For every target row:
+destroys the per-record key (indiscriminate per-row shredding — the key
+dying evaporates every secured value of the row together) and stamps
+anonymized_at with the concurrency-coherent version bump. Executes on
+this repository's own channel — inside `dal.transaction` the tx-scoped
+repo makes destruction+stamping+audit atomic by construction.
+
+Rows whose key never existed (no secured writes yet) are legitimate
+no-ops — the UPDATE simply matches nothing. Soft-deleted rows are
+targets like any other: the trash is not oblivion.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| targets | `{ entityClass: EntityClass; uuid: string }[]` |  |
+| options | `{ actor: string }` |  |
 
 #### `Repository.fleDecryptPorts(): { custody: FieldKeyCustodyPort; execute: (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }> } \| undefined`
 
@@ -2930,6 +2970,7 @@ Audit action enum (mirrors BE's AuditAction).
 | HARD_DELETE | "HARD_DELETE" |
 | RESTORE | "RESTORE" |
 | CLONE | "CLONE" |
+| ANONYMIZE | "ANONYMIZE" |
 
 ### `DeletableFieldType`
 
@@ -6243,6 +6284,16 @@ Type guard — the value is a well-formed v1 field ciphertext.
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | value | `unknown` |  |
+
+### `isFleKeyDestroyed(err): boolean`
+
+Structural recognition — instanceof is unreliable across duplicated
+ module instances (workspace links, bundled remotes); the codified
+ shape is the contract.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| err | `unknown` |  |
 
 ### `isIsoDate(v): boolean`
 
