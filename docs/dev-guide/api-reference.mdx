@@ -5277,7 +5277,7 @@ Override SQL name / `pgType` / `nullable` only; otherwise the property is alread
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| col | `{ propertyKey: string; sqlName: string; isKey: boolean; isUnique: boolean; uniques: { name: string; order: number }[]; nullable: boolean; nullableAuthored: boolean; pgType: string; jsType: JsType; defaultSql: string; length: number; precision: number; scale: number; inferredPgType: string; usePostgresIdentity: boolean; isAuditable: boolean; auditableType: AuditableFieldType; isDeletable: boolean; deletableType: DeletableFieldType; isSynchronizable: boolean; synchronizableType: SynchronizableFieldType; isClone: boolean; cloneType: CloneFieldType; refEntity: string; seqBound: SequenceBound; ianaOf: string; reasonOf: string; writeOnce: boolean; fieldSecured: boolean; securedTier: "encrypted" \| "encrypted+hot"; securedUnique: boolean; ownershipEdge: string; castInJoin: string; isPartition: boolean; partitionOpts: PartitionOptions; isRetention: boolean; retentionOpts: { duration: string } }` |  |
+| col | `{ propertyKey: string; sqlName: string; isKey: boolean; isUnique: boolean; uniques: { name: string; order: number }[]; nullable: boolean; nullableAuthored: boolean; pgType: string; jsType: JsType; defaultSql: string; length: number; precision: number; scale: number; inferredPgType: string; usePostgresIdentity: boolean; isAuditable: boolean; auditableType: AuditableFieldType; isDeletable: boolean; deletableType: DeletableFieldType; isSynchronizable: boolean; synchronizableType: SynchronizableFieldType; isClone: boolean; cloneType: CloneFieldType; refEntity: string; seqBound: SequenceBound; ianaOf: string; reasonOf: string; writeMode: "once" \| "only"; fieldSecured: boolean; securedHot: boolean; personalData: boolean; ownershipEdge: string; castInJoin: string; isPartition: boolean; partitionOpts: PartitionOptions; isRetention: boolean; retentionOpts: { duration: string } }` |  |
 
 ### `columnSchemaLeaf(col): { type: string \| string[]; format: string; enum: string[] }`
 
@@ -5697,14 +5697,18 @@ nearest `tsconfig.json` so path aliases resolve correctly.
 ### `FieldSecured(opts): PropertyDecorator`
 
 FLE declaration (piece 3 ratified) — the column is sealed per-record
- before the SQL write funnel; plaintext never persists. Default tier is
- cold `encrypted` (display-only decrypt); `encrypted+hot` mirrors the
- value into the RAM query index (exact/LIKE/sort power). `unique` is the
- composable hard-uniqueness declaration of piece 12.
+ before the SQL write funnel; plaintext never persists. It is ALWAYS
+ encrypted at rest: `hot` only mirrors the value plaintext in the
+ owner-process RAM query index (exact/LIKE/sort power — piece 6);
+ absent hot = cold, display-only decrypt, zero query power.
+ `personal_data` marks data of the person — one marked column drags the
+ row into the erasure chain (piece 9). Hard-uniqueness is composition,
+ never an option here: `@Unique()` + `@FieldSecured()` on the same
+ column — the derivation intercepts the combination (piece 12.3).
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| opts | `{ tier: "encrypted" \| "encrypted+hot"; unique: boolean }` |  |
+| opts | `{ hot: boolean; personal_data: boolean }` |  |
 
 ### `filterNavTree(nodes, isLeafVisible): { visible: ModuleNavNode[]; hidden: ModuleNavNode[] }`
 

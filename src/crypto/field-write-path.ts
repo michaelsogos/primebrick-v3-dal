@@ -15,11 +15,18 @@
  * the key list by the time we run), `null` = clear-value — no key consumed,
  * the ext column carries NULL with the same relational meaning.
  *
- * Value typing: v1 sealed values are strings. A non-string non-null value
- * is a constructive ValidationError — never a silent coercion. Typed
- * secured columns are an explicit future decision, not an accident.
+ * Value typing (piece M5.0 — the explicit decision the v1 docstring
+ * deferred): strings seal RAW, unchanged since v1 — the crypto envelope
+ * never versioned value encodings. Non-string scalars (number, boolean)
+ * seal as their JSON serialization; the read path deserializes driven by
+ * the column type from meta — never by envelope sniffing, so string
+ * columns can never misparse. JSON number round-trip is exact for
+ * float64, which the numeric round-trip spec asserts verbatim. Objects/
+ * arrays are not valid secured scalar values — a constructive
+ * ValidationError, never a silent coercion.
  */
 
+import { extJsonStringify } from "@primebrick/core";
 import { ValidationError } from "../errors/errors.js";
 import { sealFieldValue, openFieldValue } from "./field-seal.js";
 import { FleCustodyNotConfiguredError as CustodyNotConfigured, type FieldKeyCustodyPort } from "./field-key-custody.js";
@@ -101,12 +108,16 @@ export async function sealSecuredValues(input: {
       byPropertyKey[entry.propertyKey] = null;
       continue;
     }
-    if (typeof entry.value !== "string") {
+    if (typeof entry.value !== "string" && typeof entry.value !== "number" && typeof entry.value !== "boolean") {
       throw new ValidationError(
-        `secured column ${entry.sqlName}: v1 sealed values are strings — got ${typeof entry.value} (never a silent coercion)`,
+        `secured column ${entry.sqlName}: sealed values are scalars (string/number/boolean) — got ${typeof entry.value} (never a silent coercion)`,
       );
     }
-    const ciphertext = sealFieldValue(dek, subject, entry.value);
+    // Strings seal raw (v1 format unchanged); numbers/booleans seal as
+    // their JSON serialization — the read path deserializes driven by the
+    // column type, never by envelope sniffing.
+    const serialized = typeof entry.value === "string" ? entry.value : extJsonStringify(entry.value);
+    const ciphertext = sealFieldValue(dek, subject, serialized);
     bySqlName[entry.sqlName] = ciphertext;
     byPropertyKey[entry.propertyKey] = ciphertext;
   }

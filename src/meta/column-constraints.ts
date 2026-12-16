@@ -198,12 +198,23 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       ...(ianaZoneByInstant.has(col.key)
         ? { datetime_iana_toggle: { record_iana_field: ianaZoneByInstant.get(col.key)! } }
         : {}),
-      // `@FieldSecured` — the served secured+tier facts are class facts
-      // (piece 3.5): the FE cross-references them with row-level presence
-      // for the shield-lock/shield-x affordances (piece 7.4).
+      // `@FieldSecured` — the served secured+hot+personal_data facts are
+      // class facts (piece 3.5): the FE cross-references them with
+      // row-level presence for the shield-lock/shield-x affordances
+      // (piece 7.4). `hot` is always explicit — the served meta states
+      // the real contract, never a misleading absence. `personal_data`
+      // is a marker: present when true, absent otherwise.
       ...(phys.fieldSecured === true
-        ? { secured: true, secured_tier: phys.securedTier ?? ("encrypted" as const) }
+        ? {
+            secured: true,
+            hot: phys.securedHot === true,
+            ...(phys.personalData === true ? { personal_data: true as const } : {}),
+          }
         : {}),
+      // `@OwnershipEdge` — the ownership edge is a class fact like every
+      // derived prop: served, never authored. The erasure-chain derivation
+      // (piece 9) walks these edges; the FE never consumes them.
+      ...(phys.ownershipEdge !== undefined ? { ownership_edge: phys.ownershipEdge } : {}),
       // `@ReasonOf` reverse facet — the parent column (the watched field)
       // serves the capture binding naming its reason column: writes moving
       // this field are reason-captured through the merged confirm dialog.
@@ -808,10 +819,15 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
         const physPgType = physCol.pgType ?? physCol.inferredPgType;
         // FLE class facts are derived, never authored (piece 3.5 — same
         // doctrine as every derived prop): hand-authoring them is drift.
-        if ((col as { secured?: unknown }).secured !== undefined || (col as { secured_tier?: unknown }).secured_tier !== undefined) {
+        if (
+          (col as { secured?: unknown }).secured !== undefined ||
+          (col as { hot?: unknown }).hot !== undefined ||
+          (col as { personal_data?: unknown }).personal_data !== undefined ||
+          (col as { ownership_edge?: unknown }).ownership_edge !== undefined
+        ) {
           throw new Error(
             `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors the secured class fact — ` +
-              `secured/secured_tier derive from the @FieldSecured declaration, never from authored meta`,
+              `secured/hot/personal_data/ownership_edge derive from the @FieldSecured/@OwnershipEdge declarations, never from authored meta`,
           );
         }
         // FLE query-power enforcement (piece 3.2 ratified): a COLD secured
@@ -819,13 +835,13 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
         // can ever exist for it. Query flags are forced OFF by derivation
         // (the virtual-column precedent); authoring any of them truthy is
         // a construction contradiction — boot error at declaration time.
-        const coldSecured = physCol.fieldSecured === true && (physCol.securedTier ?? "encrypted") === "encrypted";
+        const coldSecured = physCol.fieldSecured === true && physCol.securedHot !== true;
         if (coldSecured) {
           const contradicted = QUERY_FLAGS.filter((f) => col[f] === true);
           if (contradicted.length > 0) {
             throw new Error(
               `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors ${contradicted.map((f) => `${f}:true`).join(", ")} on a cold secured column — ` +
-                `ciphertext carries no query power; either drop the flag${contradicted.length === 1 ? "" : "s"} or declare tier "encrypted+hot" (RAM query index)`,
+                `ciphertext carries no query power; either drop the flag${contradicted.length === 1 ? "" : "s"} or declare @FieldSecured({ hot: true }) (RAM query index)`,
             );
           }
         }

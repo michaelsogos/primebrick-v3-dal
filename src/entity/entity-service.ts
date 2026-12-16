@@ -1016,7 +1016,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         `FLE read-path: ${meta.entityClassName} rows carry ciphertext but no custody port is configured — ciphertext must never reach the wire`,
       );
     }
-    const { openRowsSecuredInPlace } = await import("../crypto/field-read-path.js");
+    const { openRowsSecuredInPlace, deserializeSecuredScalarsInPlace } = await import("../crypto/field-read-path.js");
     await openRowsSecuredInPlace({
       schema: meta.tableSchema,
       rows,
@@ -1024,6 +1024,14 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       custody: ports.custody,
       execute: ports.execute,
     });
+    // Typed-scalar restoration (piece M5.0): non-string secured scalars
+    // seal as JSON write-side; the column type drives deserialization —
+    // text columns never parse.
+    const pgTypeByPropKey: Record<string, string | undefined> = {};
+    for (const c of Object.values(meta.columns)) {
+      if (c.fieldSecured === true) pgTypeByPropKey[c.propertyKey] = c.pgType ?? c.inferredPgType;
+    }
+    deserializeSecuredScalarsInPlace(rows, securedPropKeys, pgTypeByPropKey);
   };
 
   /** FLE decrypt edge for the audit read chain — same piece-5 shape as

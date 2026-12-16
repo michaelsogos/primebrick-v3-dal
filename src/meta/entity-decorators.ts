@@ -242,13 +242,16 @@ type ColumnRegistration = {
    *  persists plaintext. The column physically lives in the `<table>_pii`
    *  artifact, never in the base table. */
   fieldSecured?: boolean;
-  /** Tier per column — `encrypted` cold (display-only decrypt, default) vs
-   *  `encrypted+hot` (also mirrored in the RAM query index, queryable). */
-  securedTier?: "encrypted" | "encrypted+hot";
-  /** Composable hard-uniqueness declaration (piece 12 ratified): enforced
-   *  write-side via advisory lock + RAM-index compare, never a PG unique
-   *  index (random-nonce ciphertext cannot carry one). */
-  securedUnique?: boolean;
+  /** Hot mirror per column (piece 6 ratified): the value is ALSO mirrored
+   *  plaintext in the owner-process RAM query index (exact/LIKE/sort
+   *  power). Absent = cold — display-only decrypt, zero query power. It is
+   *  always encrypted at rest either way: hot is never a tier of
+   *  protection, only a query-power mirror. */
+  securedHot?: boolean;
+  /** `personal_data` marker (piece 9 ratified): the column carries data of
+   *  the person — one marked column drags the row into the erasure chain.
+   *  Names WHAT the data is, stable across regulations (GDPR/CCPA/…). */
+  personalData?: boolean;
   /** `@OwnershipEdge("entity")` — the FK column carries the ownership edge
    *  fact: the row's data subject is owned through the named entity,
    *  cascading erasure semantics (piece 3.4 ratified). */
@@ -1057,17 +1060,21 @@ export function WriteOnce(): PropertyDecorator {
 }
 
 /** FLE declaration (piece 3 ratified) — the column is sealed per-record
- *  before the SQL write funnel; plaintext never persists. Default tier is
- *  cold `encrypted` (display-only decrypt); `encrypted+hot` mirrors the
- *  value into the RAM query index (exact/LIKE/sort power). `unique` is the
- *  composable hard-uniqueness declaration of piece 12. */
-export function FieldSecured(opts?: { tier?: "encrypted" | "encrypted+hot"; unique?: boolean }): PropertyDecorator {
+ *  before the SQL write funnel; plaintext never persists. It is ALWAYS
+ *  encrypted at rest: `hot` only mirrors the value plaintext in the
+ *  owner-process RAM query index (exact/LIKE/sort power — piece 6);
+ *  absent hot = cold, display-only decrypt, zero query power.
+ *  `personal_data` marks data of the person — one marked column drags the
+ *  row into the erasure chain (piece 9). Hard-uniqueness is composition,
+ *  never an option here: `@Unique()` + `@FieldSecured()` on the same
+ *  column — the derivation intercepts the combination (piece 12.3). */
+export function FieldSecured(opts?: { hot?: boolean; personal_data?: boolean }): PropertyDecorator {
   return function (target: object, propertyKey: string | symbol) {
     const ctor = (target as { constructor: Function }).constructor;
     const col = touchColumn(ctor, propertyKey);
     col.fieldSecured = true;
-    col.securedTier = opts?.tier ?? "encrypted";
-    if (opts?.unique) col.securedUnique = true;
+    if (opts?.hot === true) col.securedHot = true;
+    if (opts?.personal_data === true) col.personalData = true;
   };
 }
 
@@ -1511,10 +1518,12 @@ export type EntityPersistenceMeta = {
       /** `@FieldSecured` — FLE declaration: sealed per-record before the
        *  write funnel; physically lives in the `<table>_pii` artifact. */
       fieldSecured?: boolean;
-      /** Tier — `encrypted` cold (default) vs `encrypted+hot` (RAM index). */
-      securedTier?: "encrypted" | "encrypted+hot";
-      /** Composable hard-uniqueness declaration (piece 12). */
-      securedUnique?: boolean;
+      /** Hot mirror (piece 6) — plaintext in the RAM query index; absent
+       *  = cold, display-only. Always encrypted at rest either way. */
+      securedHot?: boolean;
+      /** `personal_data` marker (piece 9) — drags the row into the
+       *  erasure chain. */
+      personalData?: boolean;
       /** `@OwnershipEdge` — FK column carrying the ownership edge fact. */
       ownershipEdge?: string;
       castInJoin?: string;
@@ -1772,8 +1781,8 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
     if (reg.retentionOpts !== undefined) entry.retentionOpts = reg.retentionOpts;
     if (reg.fieldSecured === true) {
       entry.fieldSecured = true;
-      entry.securedTier = reg.securedTier ?? "encrypted";
-      if (reg.securedUnique === true) entry.securedUnique = true;
+      if (reg.securedHot === true) entry.securedHot = true;
+      if (reg.personalData === true) entry.personalData = true;
     }
     if (reg.ownershipEdge !== undefined) entry.ownershipEdge = reg.ownershipEdge;
     columns[reg.sqlName] = entry;

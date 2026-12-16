@@ -8,6 +8,7 @@
  * by platform design (single-record or paged reads).
  */
 
+import { extJsonParse } from "@primebrick/core";
 import { openFieldValue } from "./field-seal.js";
 import { FleCustodyNotConfiguredError, type FieldKeyCustodyPort } from "./field-key-custody.js";
 
@@ -52,6 +53,41 @@ export async function openRowsSecuredInPlace(input: OpenRowsInput): Promise<void
       const v = row[key];
       if (typeof v === "string" && v.startsWith(ENC_PREFIX)) {
         row[key] = openFieldValue(dek, v);
+      }
+    }
+  }
+}
+
+/** Numeric/boolean pgType families — the type-driven deserialization
+ *  contract (piece M5.0): non-string scalars seal as their JSON
+ *  serialization write-side, so after opening they JSON.parse back to
+ *  their scalar — keyed off the COLUMN TYPE, never the value shape. A
+ *  text column never parses: a phone number that looks numeric stays a
+ *  string, always. */
+const NUMERIC_PGTYPES = new Set(["int2", "int4", "float4", "float8", "numeric"]);
+const BOOLEAN_PGTYPES = new Set(["bool", "boolean"]);
+
+/** Restore typed scalars in place after the decrypt edge — rows already
+ *  opened by openRowsSecuredInPlace. Still-ciphertext values (shredded
+ *  keys, strip-boundary survivors) never parse; legacy plaintext shapes
+ *  that predate the typed contract survive as strings on parse failure. */
+export function deserializeSecuredScalarsInPlace(
+  rows: Array<Record<string, unknown>>,
+  securedPropKeys: string[],
+  pgTypeByPropKey: Record<string, string | undefined>,
+): void {
+  for (const row of rows) {
+    for (const key of securedPropKeys) {
+      const v = row[key];
+      if (typeof v !== "string" || v.startsWith(ENC_PREFIX)) continue;
+      const pgType = pgTypeByPropKey[key];
+      if (pgType === undefined) continue;
+      if (NUMERIC_PGTYPES.has(pgType) || BOOLEAN_PGTYPES.has(pgType)) {
+        try {
+          row[key] = extJsonParse(v);
+        } catch {
+          /* legacy plaintext shape predating the typed contract — leave as-is */
+        }
       }
     }
   }
