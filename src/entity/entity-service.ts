@@ -208,6 +208,31 @@ export interface EntityServiceConfig<TEntity> {
   events?: import("./events.js").EntityEventPort;
   /** Actor supplier for audit stamping (e.g. SDK `requireActor`). */
   actor?: () => string;
+  /**
+   * Permission-set supplier for ownership enforcement — same injection
+   * pattern as `actor` (the SDK wires the ALS session's flattened grants).
+   * Returning `undefined` means the session carries no permission truth and
+   * is treated as UNPRIVILEGED (fail-closed) — never as an escalation.
+   */
+  permissions?: () => ReadonlySet<string> | undefined;
+  /**
+   * Row-level ownership binding — the declarative ONLY_MINE contract.
+   * When present, every read/write operation is scope-enforced: actors who
+   * lack the op's escalation permission mechanically derived from `scope`
+   * (list → `{scope}.read.all`, get → `{scope}.read.single`, update/delete/
+   * restore → `{scope}.{op}.single`) only ever reach rows whose `field`
+   * column equals their own actor uuid. The forced predicate composes
+   * AND-wise OUTSIDE the client filter bundle (never widenable, even with
+   * a crafted OR connector); foreign rows answer NotFoundError — existence
+   * is never leaked through a 403. Bypasses, by design: the `"system"`
+   * actor (seeds/jobs/system keys) and session-less internal paths.
+   */
+  ownership?: {
+    /** Owner column key — the auditable `created_by` by convention. */
+    field: string;
+    /** Permission scope for escalation derivation (e.g. `ai.ai_conversation`). */
+    scope: string;
+  };
   /** Audit trail table override — default `${tableName}_audit`. */
   auditTableName?: string;
   /** The entity's OWN display template (`"${name} (${code})"` syntax —
@@ -779,6 +804,69 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     return cfg.auditPort ?? makeTableAuditPort(active);
   };
   const actor = () => cfg.actor?.() ?? "system";
+
+  // ── Ownership enforcement (the declarative ONLY_MINE contract) ──────
+  // `ownershipActor(opSuffix)` resolves the actor a row must be owned by
+  // for THIS operation, or null when no enforcement applies. Bypasses by
+  // design: no binding configured; session-less internal paths (requireActor
+  // throws outside ALS — that IS the seeds/jobs/system world); the
+  // "system" actor literal; actors whose flattened grants match the
+  // escalation permission (`*`, exact, or `prefix.*` wildcard literals —
+  // the same semantics role_mappings expansions carry). A session without
+  // permission truth is UNPRIVILEGED — fail-closed, never an escalation.
+  const permissionGrantedLike = (perms: ReadonlySet<string>, required: string): boolean => {
+    if (perms.has("*") || perms.has(required)) return true;
+    for (const p of perms) {
+      if (!p.endsWith(".*")) continue;
+      if (required.startsWith(p.slice(0, -1))) return true;
+    }
+    return false;
+  };
+  const ownershipActor = (opSuffix: string): string | null => {
+    const own = cfg.ownership;
+    if (!own) return null;
+    let resolved: string;
+    try {
+      resolved = actor();
+    } catch {
+      return null; // no session — internal/system path, bypass by design
+    }
+    // `"system"` literal and `"system:<code>"` internal actors (the sanctioned
+    // service-initiated path shape) are never ownership-scoped — they operate
+    // on the fleet, not on their own behalf.
+    if (!resolved || resolved === "system" || resolved.startsWith("system:")) return null;
+    const perms = cfg.permissions?.();
+    if (!perms) return resolved; // fail-closed — unprivileged session
+    if (permissionGrantedLike(perms, `${own.scope}.${opSuffix}`)) return null;
+    return resolved;
+  };
+  /** The forced ownership predicate as a standalone top-level filter — it
+   *  composes AND-wise with the grouped client bundle regardless of the
+   *  client connector, so a crafted OR can never widen the scope. */
+  const ownershipFilter = (ownerActor: string): FilterExpr =>
+    Filter.fieldValue(field(cfg.entity, cfg.ownership!.field as never), "=", ownerActor);
+  /** Write-path guard — the owner column is immutable after creation, so a
+   *  pre-read can never go stale: there is no TOCTOU window by construction.
+   *  Missing and foreign rows are indistinguishable — the same NotFoundError
+   *  the unowned get produces, existence never leaked. */
+  const assertOwnershipWrite = async (uuid: string, opSuffix: string): Promise<void> => {
+    const ownerActor = ownershipActor(opSuffix);
+    if (ownerActor === null) return;
+    const own = cfg.ownership!;
+    const row = (await repo.find(
+      cfg.entity,
+      [{ kind: "field", field: field(cfg.entity, own.field as never) }] as never,
+      {
+        filters: [Filter.fieldValue(field(cfg.entity, "uuid" as never), "=", uuid)],
+        throwIfNotFound: false,
+        deletedRecords: "INCLUDED",
+      } as never,
+    )) as unknown as Record<string, unknown> | null;
+    if (!row || String(row[own.field]) !== ownerActor) {
+      throw new NotFoundError(`The requested ${meta.entityClassName} could not be found`);
+    }
+  };
+
   // Event plumbing for every write site: the port (emission gated by the
   // entity's `events` meta inside the repo) plus `eventActor` — the
   // resolved caller for NON-auditable entities, whose `actor` is rejected
@@ -1432,6 +1520,12 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       }
     }
 
+    // Ownership enforcement — the forced predicate lands as a STANDALONE
+    // top-level element: it ANDs with the grouped client bundle regardless
+    // of the client connector (a crafted OR can never widen the scope).
+    const ownerActor = ownershipActor("read.all");
+    if (ownerActor !== null) filters.push(ownershipFilter(ownerActor));
+
     return filters;
   }
 
@@ -1648,11 +1742,15 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     get: (async (uuid: string, options?: EntityGetOptions) => {
+      const getOwner = ownershipActor("read.single");
       const row = await repo.find<TEntity, TEntity>(
         cfg.entity,
         projectRead() as never,
         {
-          filters: [Filter.fieldValue(field(cfg.entity, "uuid" as never), "=", uuid)],
+          filters: [
+            Filter.fieldValue(field(cfg.entity, "uuid" as never), "=", uuid),
+            ...(getOwner !== null ? [ownershipFilter(getOwner)] : []),
+          ],
           joins: options?.displayJoins === false ? undefined : joinsFor(),
           deletedRecords: options?.deletedRecords,
           throwIfNotFound: false,
@@ -1729,6 +1827,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async update(uuid, body, tx) {
+      await assertOwnershipWrite(uuid, "update.single");
       const resolvedActor = actor();
       const prepared = (await cfg.hooks?.beforeUpdate?.(uuid, body, { actor: resolvedActor })) ?? body;
       const row = await (repoFor(tx) as any).update(
@@ -1747,6 +1846,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async delete(uuid, version, reasons) {
+      await assertOwnershipWrite(uuid, "delete.single");
       await evaluateReasonAntiOrphan(repo, cfg.entity, [uuid]);
       const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "delete", reasons);
       const row = await (repo as any).delete(cfg.entity, { uuid, version } as never, {
@@ -1763,6 +1863,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async restore(uuid, version, reasons) {
+      await assertOwnershipWrite(uuid, "restore.single");
       const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "restore", reasons);
       const row = await (repo as any).restore(cfg.entity, { uuid, version } as never, {
         actor: actor(),
@@ -1778,6 +1879,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async purge(uuid, version) {
+      await assertOwnershipWrite(uuid, "delete.single");
       await evaluateReasonAntiOrphan(repo, cfg.entity, [uuid]);
       const row = await (repo as any).hardDelete(cfg.entity, { uuid, version } as never, {
         actor: actor(),
