@@ -314,10 +314,13 @@ opens it internally — plaintext never leaves the process.
 @Column({ nullable: true, writeMode: "once" })
 onboarding_at?: Date;   // IanaOf pair partner freezes atomically with it
 
-@FieldSecured({ tier: "encrypted" })
+@FieldSecured()
 @Column({ nullable: true, writeMode: "only" })
 secret_key_ciphertext?: string;   // writable, never wire-readable, ever
 ```
+
+> Field-level encryption is documented in [Field-level encryption (FLE)](./field-security) —
+> declaration, crypto envelope, RAM query index, uniqueness and erasure.
 
 ### `@AuditableField(type)` — opt into audit columns
 

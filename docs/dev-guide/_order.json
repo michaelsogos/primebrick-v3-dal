@@ -5,6 +5,7 @@
     "architecture",
     "entities",
     "column-types",
+    "field-security",
     "query-dsl",
     "repository",
     "repository-pattern",
