@@ -1246,7 +1246,7 @@ export class Repository {
             "created_at","created_by","updated_at","updated_by","version")
          SELECT uuidv7(), $1, "pattern", "step", "start", "tz", $2, $3, $4,
                 "binding_key", $13, $14, "revive_slot",
-                $5, $6, $7, $8, ${spec.now !== undefined ? "$9" : "clock_timestamp()"}, $10,
+                $5, $6, $7, $8, $9, $10,
                 clock_timestamp(), $11, clock_timestamp(), $11, 1
            FROM ${table} WHERE "uuid" = $12
          RETURNING "uuid"`,
@@ -1263,8 +1263,8 @@ export class Repository {
     }
     // Phase B — physical retirement: switch_at passed → soft-delete.
     const switched = await q.query<{ uuid: string }>(
-      `UPDATE ${table} SET "deleted_at" = ${spec.now !== undefined ? "$1" : "clock_timestamp()"}, "deleted_by" = $2
-        WHERE "switch_at" IS NOT NULL AND "switch_at" <= ${spec.now !== undefined ? "$1" : "clock_timestamp()"}
+      `UPDATE ${table} SET "deleted_at" = $1, "deleted_by" = $2
+        WHERE "switch_at" IS NOT NULL AND "switch_at" <= $1
           AND "deleted_at" IS NULL
         RETURNING "uuid"`,
       [now, spec.actor],
