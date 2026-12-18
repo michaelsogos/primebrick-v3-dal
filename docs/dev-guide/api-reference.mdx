@@ -2396,6 +2396,20 @@ The contract every entity service must satisfy — enforced on the router.
  factory form: the tx path buffers drafts on the tx-scoped repo and
  drains them post-COMMIT — the port object itself is tx-agnostic. |
 | actor | `() => string` | Actor supplier for audit stamping (e.g. SDK `requireActor`). |
+| permissions | `() => ReadonlySet<string> \| undefined` | Permission-set supplier for ownership enforcement — same injection
+pattern as `actor` (the SDK wires the ALS session's flattened grants).
+Returning `undefined` means the session carries no permission truth and
+is treated as UNPRIVILEGED (fail-closed) — never as an escalation. |
+| ownership | `{ field: string; scope: string }` | Row-level ownership binding — the declarative ONLY_MINE contract.
+When present, every read/write operation is scope-enforced: actors who
+lack the op's escalation permission mechanically derived from `scope`
+(list → `{scope}.read.all`, get → `{scope}.read.single`, update/delete/
+restore → `{scope}.{op}.single`) only ever reach rows whose `field`
+column equals their own actor uuid. The forced predicate composes
+AND-wise OUTSIDE the client filter bundle (never widenable, even with
+a crafted OR connector); foreign rows answer NotFoundError — existence
+is never leaked through a 403. Bypasses, by design: the `"system"`
+actor (seeds/jobs/system keys) and session-less internal paths. |
 | auditTableName | `string` | Audit trail table override — default `${tableName}_audit`. |
 | display | `string \| null` | The entity's OWN display template (`"${name} (${code})"` syntax —
  `resolveDisplayTemplate(meta)` applied to the authored meta).
@@ -2738,8 +2752,10 @@ index — construction-derived, never authored).
 |-------|------|-------------|
 | table | `string` | `"schema"."table"` swept. |
 | column | `string` |  |
-| retention | `string` |  |
+| retention | `string` | Effective retention applied — the deployer override when one governed. |
 | rows_deleted | `number` |  |
+| override | `string` | The override value (`retention_override_<table>` config) when one supplied the effective retention. |
+| skipped | `string` | Set when the sweep did NOT run — reason string. A malformed override never deletes. |
 
 ### `RowCustomAction`
 
@@ -2761,10 +2777,13 @@ UI configuration for a non-standard row CTA (route-backed bare op).
  sparkline `row_key` (e.g. `schedule_subject`). When absent and the
  endpoint path carries `:param` placeholders, params substitute from
  the row fields of the same name (`:uuid` ← `meta.uid`). |
-| visible_on | `{ field: string; values: string \| number \| boolean[] }` | Show the CTA only when the row's `status` (or `visible_on.field`)
+| visible_on | `{ field: string; values: string \| number \| boolean \| null[] }` | Show the CTA only when the row's `status` (or `visible_on.field`)
  equals one of these values — e.g. show `resume` only on `paused`
  rows. Absent = always visible. Scalar comparison — boolean/number
- fields are allowed (e.g. `enabled ∈ [false]` for an Enable CTA). |
+ fields are allowed (e.g. `enabled ∈ [false]` for an Enable CTA).
+ `null` in values matches the row field being null/undefined — e.g.
+ `anonymized_at ∈ [null]` shows the CTA only while the row was never
+ anonymized (write-once stamp ⇒ the gate closes forever after). |
 
 ### `SequenceDecl`
 
@@ -7494,12 +7513,13 @@ Round to `scale` fractional digits (default `HALF_UP`).
 |-----------|------|-------------|
 | opts | `MigrationEngineOptions` |  |
 
-### `runPartitionMaintenance(client, entities): Promise<PartitionMaintenanceReport>`
+### `runPartitionMaintenance(client, entities, configSchema): Promise<PartitionMaintenanceReport>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | client | `PoolClient` |  |
 | entities | `readonly EntityClass[]` |  |
+| configSchema | `string` |  |
 
 ### `sanitizeVisibleKeys(visibleKeys, columns): string[]`
 

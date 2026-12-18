@@ -803,7 +803,11 @@ export class Dal {
     entities: readonly EntityClass[],
     options?: TimeoutOverrideOptions,
   ): Promise<PartitionMaintenanceReport> {
-    return this.withClient((client) => runPartitionMaintenance(client, entities), options);
+    // schemas[0] is the service home schema — where its config_entries live
+    // (BE: `system`; every US: its own schema). The retention override layer
+    // resolves `retention_override_<table>` there — the deployer policy
+    // rides the service's own governed config store.
+    return this.withClient((client) => runPartitionMaintenance(client, entities, this.config.schemas[0]), options);
   }
 
   // ─── Sequence revive ─────────────────────────────────────────────────

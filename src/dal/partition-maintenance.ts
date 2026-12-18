@@ -52,8 +52,13 @@ export interface RetentionSweepReport {
   /** `"schema"."table"` swept. */
   table: string;
   column: string;
+  /** Effective retention applied — the deployer override when one governed. */
   retention: string;
   rows_deleted: number;
+  /** The override value (`retention_override_<table>` config) when one supplied the effective retention. */
+  override?: string;
+  /** Set when the sweep did NOT run — reason string. A malformed override never deletes. */
+  skipped?: string;
 }
 
 export interface PartitionMaintenanceReport {
@@ -92,9 +97,50 @@ export function needsPartitionMaintenance(entities: readonly EntityClass[]): boo
   });
 }
 
+/**
+ * Deployer-policy override — `retention_override_<tableName>` in the
+ * service's own `<homeSchema>.config_entries`. The platform default is the
+ * entity declaration; the override wins when present and valid, in EITHER
+ * direction (shorter or longer — the deployer's policy commands). It can
+ * only TUNE a declared retention, never create one: enforcement stays
+ * opt-in on the entity. A malformed override never deletes — the sweep is
+ * skipped and the error is loud in the run report.
+ */
+async function resolveRetentionOverride(
+  client: PoolClient,
+  configSchema: string,
+  tableName: string,
+): Promise<{ value: string } | { error: string } | undefined> {
+  const key = `retention_override_${tableName}`;
+  let value: string | null | undefined;
+  try {
+    const r = await client.query<{ value: string | null }>(
+      `SELECT value FROM ${quoteIdent(configSchema)}.config_entries WHERE key = $1 AND deleted_at IS NULL LIMIT 1`,
+      [key],
+    );
+    value = r.rows[0]?.value;
+  } catch (err) {
+    // 42P01 — no config table (unit-test databases carry no builtins):
+    // overrides simply do not exist there, exactly like partman.
+    if ((err as { code?: string }).code === "42P01") return undefined;
+    throw err;
+  }
+  if (value == null) return undefined;
+  try {
+    // postgres itself is the interval parser — no grammar reimplementation.
+    await client.query(`SELECT $1::interval`, [value]);
+    return { value };
+  } catch (err) {
+    return {
+      error: `malformed retention override ${key}='${value}' — sweep skipped, never a wrong deletion: ${(err as Error).message}`,
+    };
+  }
+}
+
 export async function runPartitionMaintenance(
   client: PoolClient,
   entities: readonly EntityClass[],
+  configSchema?: string,
 ): Promise<PartitionMaintenanceReport> {
   const metas = entities.map((e) => getEntityPersistenceMeta(e));
   const parents: ParentTarget[] = metas
@@ -154,15 +200,35 @@ export async function runPartitionMaintenance(
 
   for (const s of sweeps) {
     const fq = `${quoteIdent(s.tableSchema)}.${quoteIdent(s.tableName)}`;
+    let effective = s.retention.duration;
+    let overrideApplied: string | undefined;
+    if (configSchema) {
+      const ov = await resolveRetentionOverride(client, configSchema, s.tableName);
+      if (ov && "error" in ov) {
+        report.sweeps.push({
+          table: fq,
+          column: s.retention.column,
+          retention: s.retention.duration,
+          rows_deleted: 0,
+          skipped: ov.error,
+        });
+        continue;
+      }
+      if (ov) {
+        effective = ov.value;
+        overrideApplied = ov.value;
+      }
+    }
     const del = await client.query(
       `DELETE FROM ${fq} WHERE ${quoteIdent(s.retention.column)} < now() - $1::interval`,
-      [s.retention.duration],
+      [effective],
     );
     report.sweeps.push({
       table: fq,
       column: s.retention.column,
-      retention: s.retention.duration,
+      retention: effective,
       rows_deleted: del.rowCount ?? 0,
+      ...(overrideApplied !== undefined ? { override: overrideApplied } : {}),
     });
   }
 
