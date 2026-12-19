@@ -31,21 +31,27 @@
     }
   },
   "files": [
-    "dist/"
+    "dist/",
+    "NOTICE",
+    "THIRD-PARTY-NOTICES.md",
+    "licensing-manifest.json",
+    "licensing-sbom.spdx.json",
+    "licenses/"
   ],
   "bin": {
     "primebrick-db": "./dist/cli/primebrick-db.js"
   },
   "scripts": {
     "version:auto": "node scripts/version-sync.mjs",
-    "prebuild": "node scripts/version-sync.mjs && pnpm check:standards && pnpm extract-docs",
+    "prebuild": "node scripts/version-sync.mjs && pnpm check:standards && pnpm extract-docs && pnpm generate:licenses",
     "build": "tsc",
     "prepare": "tsc",
     "test": "pnpm check:standards && vitest run",
     "test:watch": "vitest",
     "test:benchmark": "vitest run --config test/benchmark.vitest.config.ts",
     "extract-docs": "node scripts/extract-api-docs.mjs && node scripts/render-api-reference.mjs",
-    "check:standards": "bun ../primebrick-v3-sdk/tools/check-standards.ts src --profile=lib"
+    "check:standards": "bun ../primebrick-v3-sdk/tools/check-standards.ts src --profile=lib",
+    "generate:licenses": "bun ../primebrick-v3-sdk/tools/licensing/cli.ts --lockfile ../primebrick-workspace/pnpm-lock.yaml --importer ../primebrick-dal-v3 --artifact npm-dal-pg --node-modules ../primebrick-workspace/node_modules --out . && node -e \"require('node:fs').copyFileSync('THIRD-PARTY-NOTICES.md','NOTICE')\""
   },
   "publishConfig": {
     "access": "public",

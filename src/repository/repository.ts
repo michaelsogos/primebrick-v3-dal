@@ -8,6 +8,7 @@ import {
   getEntityPersistenceMeta,
   getQualifiedTableName,
   getPrimaryKeyColumn,
+  physicalBaseColumns,
   syncImplicitEntityColumns,
 } from "../meta/entity-meta.js";
 import {
@@ -78,6 +79,18 @@ import { NotFoundError, MultipleRowsError, UnknownColumnError, ValidationError, 
 import { DalErrorCodes } from "../errors/error-codes.js";
 import type { IAuditableEntity, IDeletableEntity, IClonableEntity } from "../types/entities.js";
 import { isUuidV7, newUuidV7 } from "../types/uuid.js";
+import {
+  partitionSecuredKeys,
+  sealSecuredValues,
+  writeExtRow,
+  readExtRow,
+  openSealedValues,
+  type SecuredWriteValue,
+  type SealedExtValues,
+} from "../crypto/field-write-path.js";
+import { ramIndexWriteThrough } from "../query/ram-index.js";
+import { assertSecuredUniqueValues } from "../query/secured-uniqueness.js";
+import { FleCustodyNotConfiguredError, FleSubjectRequiredError } from "../crypto/field-key-custody.js";
 import { calculateDelta, calculateDeltaWithForcedFields } from "../audit/delta-calculator.js";
 import { entityApiName } from "../entity/entity-registry.js";
 import { entityEventsEnabled, type EntityEventDraft, type EntityWriteAction } from "../entity/events.js";
@@ -373,6 +386,29 @@ function assertWriteActor(meta: ReturnType<typeof getEntityPersistenceMeta>, act
  * object unless the caller explicitly projected them.
  */
 /** @internal — shared with the deferred-transaction finalizer (same projection semantics as direct exec). */
+/** writeMode:"only" audit funnel (arch-object-storage lane, ratified):
+ *  the change is evidence — the key stays in the delta as fact-of-change —
+ *  but the VALUES never persist at-rest, not even ciphertext: no legitimate
+ *  reader will ever exist for a never-readable column, so preserving any
+ *  representation is pure risk surface. `touchedProps` carries the payload
+ *  propertyKeys the write actually wrote: keys the RETURNING exclusion
+ *  removed from the row-derived delta are re-added as bare facts. */
+function applyWriteOnlyAuditDelta(
+  meta: EntityPersistenceMeta,
+  delta: Record<string, { old: unknown; new: unknown }>,
+  touchedProps: readonly string[],
+): void {
+  const onlyCols = Object.values(meta.columns).filter((c) => c.writeMode === "only");
+  for (const c of onlyCols) {
+    for (const key of new Set([c.propertyKey, c.sqlName])) {
+      if (key in delta) delta[key] = { old: undefined, new: undefined };
+    }
+    if (touchedProps.includes(c.propertyKey) && !(c.propertyKey in delta)) {
+      delta[c.propertyKey] = { old: undefined, new: undefined };
+    }
+  }
+}
+
 export function buildReturningClause(
   entity: EntityClass,
   fields?: FieldProjector[] | null,
@@ -415,8 +451,13 @@ export function buildReturningClause(
   } else {
     // The PK is hidden only while it is the non-JSON-safe surrogate bigint
     // `id`. A uuid PK is the public uid — it must stay in the response.
+    // FLE physical invariant: `@FieldSecured` columns never live in the base
+    // table — RETURNING cannot reference them (piece 4 write-path split).
     const stripPk = pk !== null && hasSurrogateId(meta);
-    for (const c of Object.values(meta.columns)) {
+    for (const c of physicalBaseColumns(meta)) {
+      // writeMode:"only" — the write echo is a wire-shaped response, never
+      // a read channel: the column is written but never returned.
+      if (c.writeMode === "only") continue;
       const isPk = stripPk && c.sqlName === pk!.sqlName;
       emit(c.sqlName, c.propertyKey, !isPk);
     }
@@ -472,6 +513,10 @@ export class Repository {
     private readonly db: Queryable,
     token: typeof REPO_INTERNAL,
     private readonly bulkTimeoutMs: number = 1800000,
+    /** FLE custody port (piece 4 Q4.3) — injected from DalConfig, threaded
+     *  into every tx-scoped clone of this repo. Absent means: any write
+     *  touching secured columns fails closed at write-time. */
+    readonly fleCustody?: import("../crypto/field-key-custody.js").FieldKeyCustodyPort,
   ) {
     if (token !== REPO_INTERNAL) {
       throw new ValidationError(
@@ -518,7 +563,7 @@ export class Repository {
     const actor = (options as AuditableWriteOptions).actor ?? options.eventActor ?? "system";
     const draft: EntityEventDraft = {
       event: {
-        schema: 2,
+        schema: 3,
         entity: entityApiName(entity),
         action: evt.action,
         uuid: evt.uuid,
@@ -526,7 +571,7 @@ export class Repository {
         emitted_by: actor,
         emitted_at: new Date().toISOString(),
       },
-      entity: {
+      entity_diff: {
         before: evt.before ? eventSafeRecord(evt.before) : null,
         after: evt.after ? eventSafeRecord(evt.after) : null,
         delta: evt.delta,
@@ -610,6 +655,75 @@ export class Repository {
     if (deadline !== null && Date.now() >= deadline) {
       throw new BulkTimeoutError(`${op}: exceeded bulk operation timeout — transaction rolled back`);
     }
+  }
+
+  /**
+   * Oblivion primitive (piece 9 ratified — the platform provides the
+   * batch-destroy primitive, target-set-agnostic; the DOMAIN op resolves
+   * the chain and owns the transaction boundary). For every target row:
+   * destroys the per-record key (indiscriminate per-row shredding — the key
+   * dying evaporates every secured value of the row together) and stamps
+   * anonymized_at with the concurrency-coherent version bump. Executes on
+   * this repository's own channel — inside `dal.transaction` the tx-scoped
+   * repo makes destruction+stamping+audit atomic by construction.
+   *
+   * Rows whose key never existed (no secured writes yet) are legitimate
+   * no-ops — the UPDATE simply matches nothing. Soft-deleted rows are
+   * targets like any other: the trash is not oblivion.
+   */
+  async obliviateRows(
+    targets: Array<{ entityClass: EntityClass; uuid: string }>,
+    options: { actor: string },
+  ): Promise<void> {
+    for (const t of targets) {
+      const meta = getEntityPersistenceMeta(t.entityClass);
+      const qualified = getQualifiedTableName(t.entityClass);
+      // 1. key destruction — indiscriminate per-row shredding: the per-record
+      //    key dying evaporates every secured value of the row together, by
+      //    construction. Rows whose key never existed (no secured writes yet)
+      //    are legitimate no-ops.
+      await this.db.query(
+        `UPDATE ${quoteIdent(meta.tableSchema)}."crypto_keys" SET wrapped_dek = NULL, destroyed_at = now() WHERE subject_id = $1 AND destroyed_at IS NULL`,
+        [t.uuid],
+      );
+      // 2. anonymized_at stamping with the concurrency-coherent version bump —
+      //    on every chain row, satellites included: the shield-x rendering
+      //    rule reads the row being rendered.
+      await this.db.query(
+        `UPDATE ${qualified} SET anonymized_at = now(), updated_at = now(), version = version + 1 WHERE uuid = $1`,
+        [t.uuid],
+      );
+      // 3. entity event — the propagation contract is the ordinary write one:
+      //    other instances refresh the row, the seam absorbs the shredded
+      //    values into absence, the RAM index drops it by itself. No diff is
+      //    carried — shredded rows are never diffed (and never need to be:
+      //    subscribers re-read). Inside dal.transaction the draft buffers and
+      //    drains post-COMMIT, so the event never precedes its durable write.
+      this.emitEntityEvent(t.entityClass, meta, { actor: options.actor } as never, {
+        action: "update",
+        uuid: t.uuid,
+        before: null,
+        after: null,
+        delta: null,
+      });
+    }
+  }
+
+  /**
+   * FLE read-path ports (piece 5) — the entity-service decrypt edge resolves
+   * per-subject DEKs through the same custody port the write path uses, on
+   * the plain pool read channel (reads need no tx). Internal surface for
+   * dal-pg entity-service; undefined when no custody is configured.
+   */
+  fleDecryptPorts():
+    | { custody: import("../crypto/field-key-custody.js").FieldKeyCustodyPort; execute: (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }> }
+    | undefined {
+    if (!this.fleCustody) return undefined;
+    const custody = this.fleCustody;
+    return {
+      custody,
+      execute: (sql: string, params: unknown[]) => this.db.query(sql, params) as Promise<{ rows: unknown[] }>,
+    };
   }
 
   /** Rollback for bulk transactions — release stays in the caller's finally. */
@@ -1132,7 +1246,7 @@ export class Repository {
             "created_at","created_by","updated_at","updated_by","version")
          SELECT uuidv7(), $1, "pattern", "step", "start", "tz", $2, $3, $4,
                 "binding_key", $13, $14, "revive_slot",
-                $5, $6, $7, $8, ${spec.now !== undefined ? "$9" : "clock_timestamp()"}, $10,
+                $5, $6, $7, $8, $9, $10,
                 clock_timestamp(), $11, clock_timestamp(), $11, 1
            FROM ${table} WHERE "uuid" = $12
          RETURNING "uuid"`,
@@ -1149,8 +1263,8 @@ export class Repository {
     }
     // Phase B — physical retirement: switch_at passed → soft-delete.
     const switched = await q.query<{ uuid: string }>(
-      `UPDATE ${table} SET "deleted_at" = ${spec.now !== undefined ? "$1" : "clock_timestamp()"}, "deleted_by" = $2
-        WHERE "switch_at" IS NOT NULL AND "switch_at" <= ${spec.now !== undefined ? "$1" : "clock_timestamp()"}
+      `UPDATE ${table} SET "deleted_at" = $1, "deleted_by" = $2
+        WHERE "switch_at" IS NOT NULL AND "switch_at" <= $1
           AND "deleted_at" IS NULL
         RETURNING "uuid"`,
       [now, spec.actor],
@@ -1499,12 +1613,59 @@ export class Repository {
    *  caller's events port — the same post-commit contract
    *  `dal.transaction` gives its txRepo. A tx-bound repo never reaches
    *  this wrapper — it resolves inline on the caller's connection. */
+  /** Secured hard-uniqueness enforcement (piece 12.3 ratified) — runs
+   *  inside the write transaction BEFORE the row lands: the advisory lock
+   *  serializes writers cross-replica, the index answers the steady-state
+   *  bulk, the delta-scan covers exactly what the index does not know.
+   *  `this.db` here is the tx-bound client in the withSeqTx re-entry —
+   *  the xact lock brackets exactly the critical section it serializes. */
+  private async enforceSecuredUniqueness(
+    entity: EntityClass,
+    meta: EntityPersistenceMeta,
+    secured: SecuredWriteValue[],
+    excludeUuid?: string,
+  ): Promise<void> {
+    const uniqueWrites = secured.filter((s) => {
+      const colMeta = meta.columns[s.sqlName];
+      return colMeta?.fieldSecured === true && colMeta?.isUnique === true && colMeta?.securedHot === true;
+    });
+    if (uniqueWrites.length === 0) return;
+    if (!this.fleCustody) {
+      throw new FleCustodyNotConfiguredError(
+        `secured uniqueness enforcement on ${meta.entityClassName} requires the custody port — writes fail closed, never skip the check`,
+      );
+    }
+    const hotCols = Object.values(meta.columns)
+      .filter((c) => c.fieldSecured === true && c.securedHot === true)
+      .map((c) => ({
+        propertyKey: c.propertyKey,
+        sqlName: c.sqlName,
+        pgType: c.pgType ?? c.inferredPgType,
+      }));
+    await assertSecuredUniqueValues({
+      schema: meta.tableSchema,
+      tableName: meta.tableName,
+      entityApiName: entityApiName(entity),
+      indexColumns: hotCols,
+      checks: uniqueWrites.map((s) => ({
+        propertyKey: s.propertyKey,
+        sqlName: s.sqlName,
+        pgType: meta.columns[s.sqlName]?.pgType ?? meta.columns[s.sqlName]?.inferredPgType,
+        value: s.value,
+        excludeUuid,
+      })),
+      deletable: Object.values(meta.columns).some((c) => c.deletableType === DeletableFieldType.DELETED_AT),
+      custody: this.fleCustody,
+      execute: (sql, params) => this.db.query(sql, params) as Promise<{ rows: unknown[] }>,
+    });
+  }
+
   private async withSeqTx<T>(
     options: WriteOptions<any>,
     fn: (r: Repository) => Promise<T>,
   ): Promise<T> {
     const client = await (this.db as Pool).connect();
-    const txRepo = new Repository(client, REPO_INTERNAL, this.bulkTimeoutMs);
+    const txRepo = new Repository(client, REPO_INTERNAL, this.bulkTimeoutMs, this.fleCustody);
     txRepo.eventBuffer = [];
     try {
       await client.query("BEGIN");
@@ -2008,6 +2169,18 @@ export class Repository {
     const actor = (options as AuditableWriteOptions).actor;
     assertWriteActor(meta, actor);
 
+    // FLE (piece 4 ratified): a write touching secured columns changes the
+    // write topology (base + ext + key row) — it must be ONE transaction.
+    // Pool-bound repos wrap through the same lazy mini-tx mechanics as seq;
+    // tx-bound repos join the caller's tx inline. The recursion re-enters
+    // tx-bound, so the wrap fires exactly once.
+    const touchesSecured = Object.keys(row as Record<string, unknown>).some(
+      (k) => meta.columns[getColumnName(entity, k)]?.fieldSecured === true,
+    );
+    if (touchesSecured && this.poolBound()) {
+      return this.withSeqTx(options, (r) => r.add(entity as never, row as never, options as never) as Promise<TResult>);
+    }
+
     // Seq-bound columns: directives resolve to literals and omissions on
     // create allocate the field default — inside ONE transaction with the
     // INSERT (lazy mini-tx when pool-bound, the caller's tx otherwise).
@@ -2044,11 +2217,35 @@ export class Repository {
       }
     }
 
+    // FLE split (piece 4.1 ratified): secured columns NEVER enter the base
+    // INSERT — the base row physically cannot carry them. The subject must
+    // be known before sealing: uuid v7 is total applicative identity, so an
+    // omitted uuid is generated app-side here and rides the base insert.
+    const flePartition = partitionSecuredKeys(meta.columns, (k) => getColumnName(entity, k), keys, rec);
+    keys = flePartition.baseKeys;
+    const fleSecured: SecuredWriteValue[] = flePartition.secured;
+    if (fleSecured.length > 0) {
+      const uidColMeta = Object.values(meta.columns).find((c) => c.sqlName === "uuid");
+      if (!uidColMeta) {
+        throw new FleSubjectRequiredError(
+          `add: ${meta.entityClassName} declares secured fields but has no uuid column — the key subject cannot exist`,
+        );
+      }
+      if (rec[uidColMeta.propertyKey] === undefined) {
+        rec[uidColMeta.propertyKey] = newUuidV7();
+        keys = [uidColMeta.propertyKey, ...keys.filter((k) => k !== uidColMeta.propertyKey)];
+      }
+    }
+
     // App-injected uids must be v7 (the PG uuidv7() default only covers omissions)
     const uidCol = Object.values(meta.columns).find((c) => c.sqlName === "uuid");
     if (uidCol && rec[uidCol.propertyKey] !== undefined) {
       assertUuidV7Value(meta.entityClassName, uidCol.propertyKey, rec[uidCol.propertyKey]);
     }
+
+    // Secured hard-uniqueness (piece 12.3) — inside the write tx, before
+    // the row lands. A conflict aborts the whole write: no partial state.
+    await this.enforceSecuredUniqueness(entity, meta, fleSecured);
 
     // Stamp audit fields if entity is auditable
     const values: unknown[] = [];
@@ -2196,6 +2393,43 @@ SELECT ins.* FROM ins WHERE NOT EXISTS (SELECT 1 FROM raised)`;
 
     const insertedRecord = inserted ? remapReturningRow(inserted, ret.rowKeyToSqlName) : undefined;
 
+    // FLE ext write (piece 4 ratified): seal app-side and upsert the ext row
+    // on the SAME query channel as the base insert — when this repo is
+    // tx-bound (always, for secured writes: the wrap above guarantees it)
+    // key row + base row + ext row commit atomically. A no-op conflict
+    // insert writes nothing anywhere — consistent by construction.
+    let fleSealed: SealedExtValues | undefined;
+    if (insertedRecord && fleSecured.length > 0) {
+      const subject = String(insertedRecord["uuid"]);
+      const execute = (sql: string, params: unknown[]) =>
+        this.db.query(sql, params) as Promise<{ rows: unknown[] }>;
+      fleSealed = await sealSecuredValues({
+        schema: meta.tableSchema,
+        subject,
+        secured: fleSecured,
+        custody: this.fleCustody,
+        execute,
+      });
+      await writeExtRow({
+        schema: meta.tableSchema,
+        tableName: options.tableName ?? meta.tableName,
+        subject,
+        sealed: fleSealed,
+        execute,
+      });
+      // RAM query index write-through (piece 6.9): the plaintext is already
+      // in hand at seal time — zero extra decrypt, same operation. Eager
+      // by design: phantom entries never surface (final rows always come
+      // through SQL composition), missing entries would make queries lie.
+      ramIndexWriteThrough(
+        meta.tableSchema,
+        options.tableName ?? meta.tableName,
+        subject,
+        Object.fromEntries(fleSecured.map((s) => [s.propertyKey, s.value])),
+        1n,
+      );
+    }
+
     // Write audit if port is injected (skipped when the row was a no-op conflict)
     if (insertedRecord && auditable && options.audit && pk && actor !== undefined) {
       const entityId = auditEntityId(insertedRecord);
@@ -2203,6 +2437,16 @@ SELECT ins.* FROM ins WHERE NOT EXISTS (SELECT 1 FROM raised)`;
       // Use the full inserted record (RETURNING) as the delta source —
       // all projected columns plus internal bookkeeping (id/uuid/version).
       const delta = calculateDelta({}, insertedRecord);
+      // FLE (piece 7 ratified): the audit carries the CIPHERTEXT
+      // representation of secured writes — never plaintext, never absence:
+      // the change is evidence, and crypto-shredding kills the whole
+      // history simultaneously.
+      if (fleSealed) {
+        for (const [prop, cipher] of Object.entries(fleSealed.byPropertyKey)) {
+          delta[prop] = { old: undefined, new: cipher };
+        }
+      }
+      applyWriteOnlyAuditDelta(meta, delta, Object.keys(row as Record<string, unknown>));
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
@@ -2573,6 +2817,28 @@ guard AS (
     return `CASE${rev} WHEN ${deletedRef} IS NULL THEN 'ERR04' ELSE 'ERR05' END`;
   }
 
+  /**
+   * Flat equality-literal partial-index predicate parser. Bare boolean column
+   * terms (`WHERE is_default`) mean `= true`; richer predicates return null
+   * and stay outside mechanical conflict identification.
+   */
+  private parseEqualityLiteralWhereTerms(
+    where: string,
+    meta: EntityPersistenceMeta,
+  ): { sqlName: string; literalSql: string }[] | null {
+    const terms = where.split(/\s+and\s+/i);
+    if (terms.length === 0) return null;
+    const out: { sqlName: string; literalSql: string }[] = [];
+    for (const term of terms) {
+      const eq = /^\s*\(?\s*([a-z_][a-z0-9_]*)\s*=\s*(true|false|-?\d+(?:\.\d+)?|'(?:[^']|'')*')\s*\)?\s*$/i.exec(term);
+      const bare = /^\s*\(?\s*([a-z_][a-z0-9_]*)\s*\)?\s*$/i.exec(term);
+      const sqlName = (eq?.[1] ?? bare?.[1])?.toLowerCase();
+      if (!sqlName || !meta.columns[sqlName]) return null;
+      out.push({ sqlName, literalSql: eq?.[2] ?? "true" });
+    }
+    return out;
+  }
+
   private uniqueConflictPredicates(
     entity: EntityClass,
     meta: EntityPersistenceMeta,
@@ -2601,7 +2867,10 @@ guard AS (
     }
 
     const predicates: { name: string; sql: string; keyRefs: { sqlName: string; ref: string }[] }[] = [];
+    const specByName = new Map((meta.uniqueIndexes ?? []).map((spec) => [spec.name, spec]));
     for (const g of groups) {
+      const spec = specByName.get(g.name);
+      const nullsNotDistinct = spec?.nullsNotDistinct === true;
       const refs: string[] = [];
       const keyRefs: { sqlName: string; ref: string }[] = [];
       let bindable = true;
@@ -2619,14 +2888,35 @@ guard AS (
           break;
         }
         // Standard unique indexes are NULLS DISTINCT — a NULL attempted value
-        // can never conflict. Guard at runtime (param/t0 refs) AND skip the
-        // whole group when the attempted value is statically NULL.
-        if (ref === "NULL") {
+        // can never conflict. NULLS NOT DISTINCT indexes instead treat NULL as
+        // a real key value and must be matched with IS NOT DISTINCT FROM.
+        if (ref === "NULL" && !nullsNotDistinct) {
           bindable = false;
           break;
         }
-        refs.push(`t.${quoteIdent(c.sqlName)} IS NOT DISTINCT FROM ${ref} AND ${ref} IS NOT NULL`);
+        refs.push(nullsNotDistinct
+          ? `t.${quoteIdent(c.sqlName)} IS NOT DISTINCT FROM ${ref}`
+          : `t.${quoteIdent(c.sqlName)} IS NOT DISTINCT FROM ${ref} AND ${ref} IS NOT NULL`);
         keyRefs.push({ sqlName: c.sqlName, ref });
+      }
+      if (bindable && spec?.where !== undefined) {
+        const terms = this.parseEqualityLiteralWhereTerms(spec.where, meta);
+        if (terms === null) {
+          bindable = false;
+        } else {
+          for (const term of terms) {
+            const col = meta.columns[term.sqlName]!;
+            const ref =
+              attemptedParam.get(col.propertyKey) ??
+              this.constantDefaultSql(col.defaultSql) ??
+              (col.defaultSql ? undefined : "NULL");
+            if (!ref) {
+              bindable = false;
+              break;
+            }
+            refs.push(`(${ref}) = ${term.literalSql} AND t.${quoteIdent(term.sqlName)} = ${term.literalSql}`);
+          }
+        }
       }
       if (bindable) predicates.push({ name: g.name, sql: refs.join(" AND "), keyRefs });
     }
@@ -2715,19 +3005,42 @@ guard AS (
 
     const inPayload = new Set(payloadProps);
     const predicates: { name: string; sql: string; keys: string[] }[] = [];
+    const specByName = new Map((meta.uniqueIndexes ?? []).map((spec) => [spec.name, spec]));
     for (const g of groups) {
+      const spec = specByName.get(g.name);
+      const nullsNotDistinct = spec?.nullsNotDistinct === true;
       const refs: string[] = [];
       let bindable = true;
       for (const c of g.cols) {
         const ref = inPayload.has(c.propertyKey)
           ? `tmp.${quoteIdent(c.sqlName)}`
           : (this.constantDefaultSql(c.defaultSql) ?? (c.defaultSql ? undefined : "NULL"));
-        if (!ref || ref === "NULL") {
+        if (!ref || (ref === "NULL" && !nullsNotDistinct)) {
           // NULLS DISTINCT semantics — a NULL attempted value never conflicts
           bindable = false;
           break;
         }
-        refs.push(`t.${quoteIdent(c.sqlName)} IS NOT DISTINCT FROM ${ref} AND ${ref} IS NOT NULL`);
+        refs.push(nullsNotDistinct
+          ? `t.${quoteIdent(c.sqlName)} IS NOT DISTINCT FROM ${ref}`
+          : `t.${quoteIdent(c.sqlName)} IS NOT DISTINCT FROM ${ref} AND ${ref} IS NOT NULL`);
+      }
+      if (bindable && spec?.where !== undefined) {
+        const terms = this.parseEqualityLiteralWhereTerms(spec.where, meta);
+        if (terms === null) {
+          bindable = false;
+        } else {
+          for (const term of terms) {
+            const col = meta.columns[term.sqlName]!;
+            const ref = inPayload.has(col.propertyKey)
+              ? `tmp.${quoteIdent(col.sqlName)}`
+              : (this.constantDefaultSql(col.defaultSql) ?? (col.defaultSql ? undefined : "NULL"));
+            if (!ref) {
+              bindable = false;
+              break;
+            }
+            refs.push(`(${ref}) = ${term.literalSql} AND t.${quoteIdent(term.sqlName)} = ${term.literalSql}`);
+          }
+        }
       }
       if (bindable) predicates.push({ name: g.name, sql: refs.join(" AND "), keys: g.cols.map((c) => c.sqlName) });
     }
@@ -3176,6 +3489,28 @@ WHERE agg.n > 0`;
     const actor = (options as AuditableWriteOptions).actor;
     assertWriteActor(meta, actor);
 
+    // FLE (piece 4 Q4.1 ratified): an update touching secured columns must
+    // know the key subject BEFORE sealing — uuid in the payload identity is
+    // mandatory, matchBy alternatives stay valid only for non-secured
+    // writes. And the write is multi-table topology: ONE transaction, via
+    // the same lazy mini-tx mechanics (fires once — the recursion re-enters
+    // tx-bound).
+    const updateTouchesSecured = Object.keys(updates as Record<string, unknown>).some(
+      (k) => meta.columns[getColumnName(entity, k)]?.fieldSecured === true,
+    );
+    if (updateTouchesSecured) {
+      const subjectUuid = (updates as Record<string, unknown>)["uuid"];
+      if (typeof subjectUuid !== "string" || subjectUuid.length === 0) {
+        throw new FleSubjectRequiredError(
+          `update: ${meta.entityClassName} secured-field writes require uuid in the payload identity — ` +
+            `the per-record key subject must be known before sealing (piece 4 ratified)`,
+        );
+      }
+      if (this.poolBound()) {
+        return this.withSeqTx(options, (r) => r.update(entity as never, updates as never, options as never) as Promise<TResult>);
+      }
+    }
+
     // Seq-bound writes need atomic claim+update — pool-bound runs through
     // the lazy mini-tx; a tx-bound repo resolves inline below.
     const seqCols = this.seqBoundColumns(meta);
@@ -3222,10 +3557,45 @@ WHERE agg.n > 0`;
       }
     }
 
+    // FLE split: secured columns never enter the base SET clause — they are
+    // held aside and re-sealed into the ext row after the base update.
+    const fleUpdateSecured: SecuredWriteValue[] = [];
+    const baseUpdates: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(finalUpdates as Record<string, unknown>)) {
+      if (value === undefined) continue;
+      const sqlNameProbe = getColumnName(entity, key);
+      if (meta.columns[sqlNameProbe]?.fieldSecured === true) {
+        fleUpdateSecured.push({ propertyKey: key, sqlName: sqlNameProbe, value });
+      } else {
+        baseUpdates[key] = value;
+      }
+    }
+
+    // Secured hard-uniqueness (piece 12.3) — inside the write tx, before
+    // the row moves. Self-exclusion: the row being rewritten legitimately
+    // holds its own current values.
+    if (fleUpdateSecured.length > 0) {
+      // self-exclusion resolves the row's own uuid — the payload normally
+      // carries it (the router matches by uuid); matchConds is the robust
+      // fallback for matchBy paths. Absent both: the check degenerates to
+      // the safe direction (phantom conflict, never a missed duplicate).
+      const payloadUuid = (updates as Record<string, unknown>)["uuid"];
+      const matchUuid = matchConds.find((c) => c.sqlName === "uuid")?.value;
+      const selfUuid = typeof payloadUuid === "string" ? payloadUuid
+        : typeof matchUuid === "string" ? matchUuid
+        : undefined;
+      await this.enforceSecuredUniqueness(
+        entity,
+        meta,
+        fleUpdateSecured,
+        selfUuid,
+      );
+    }
+
     // Add user-provided updates (version already stripped by extractVersion)
     let userFieldCount = 0;
     const paramRefByProp = new Map<string, string>();
-    for (const [key, value] of Object.entries(finalUpdates)) {
+    for (const [key, value] of Object.entries(baseUpdates)) {
       if (value === undefined) continue;
       const sqlName = getColumnName(entity, key);
       const colMeta = meta.columns[sqlName];
@@ -3248,7 +3618,7 @@ WHERE agg.n > 0`;
       userFieldCount++;
     }
 
-    if (userFieldCount === 0) {
+    if (userFieldCount === 0 && fleUpdateSecured.length === 0) {
       throw new ValidationError("update: no fields to update");
     }
 
@@ -3273,7 +3643,7 @@ WHERE agg.n > 0`;
     // audit-conditional fetch, or the freeze would depend on audit wiring.
     const writeOnceTouched = Object.values(meta.columns).filter(
       (c) =>
-        c.writeOnce === true &&
+        c.writeMode === "once" &&
         (finalUpdates as Record<string, unknown>)[c.propertyKey] !== undefined,
     );
 
@@ -3432,6 +3802,54 @@ SELECT * FROM upd`;
     const updatedRaw = hydrateEntityRow(meta, result.rows[0] as Record<string, unknown>, ret.rowKeyToSqlName);
     const updated = remapReturningRow(updatedRaw, ret.rowKeyToSqlName);
 
+    // FLE ext write (piece 4 ratified): re-seal with the SAME row-lifetime
+    // key (resolveDek is get-or-create — never a rotation) and upsert the
+    // ext row on the same tx channel. The old ciphertexts are captured for
+    // the audit delta when auditing is in play — ciphertext→ciphertext,
+    // plaintext never exists here.
+    let fleUpdateSealed: SealedExtValues | undefined;
+    let fleUpdateOldCiphers: Record<string, string | null> | undefined;
+    if (fleUpdateSecured.length > 0) {
+      const subject = String((updates as Record<string, unknown>)["uuid"]);
+      const execute = (sql: string, params: unknown[]) =>
+        this.db.query(sql, params) as Promise<{ rows: unknown[] }>;
+      if (auditable && options.audit) {
+        fleUpdateOldCiphers = await readExtRow({
+          schema: meta.tableSchema,
+          tableName: meta.tableName,
+          subject,
+          securedSqlNames: fleUpdateSecured.map((s) => s.sqlName),
+          execute,
+        });
+      }
+      fleUpdateSealed = await sealSecuredValues({
+        schema: meta.tableSchema,
+        subject,
+        secured: fleUpdateSecured,
+        custody: this.fleCustody,
+        execute,
+      });
+      await writeExtRow({
+        schema: meta.tableSchema,
+        tableName: meta.tableName,
+        subject,
+        sealed: fleUpdateSealed,
+        execute,
+      });
+      // RAM query index write-through — same contract as the create path.
+      {
+        const versionCol = Object.values(meta.columns).find((c) => c.auditableType === AuditableFieldType.VERSION);
+        const stamped = versionCol ? BigInt((updated as Record<string, unknown>)[versionCol.sqlName] as bigint ?? 0) : undefined;
+        ramIndexWriteThrough(
+          meta.tableSchema,
+          meta.tableName,
+          subject,
+          Object.fromEntries(fleUpdateSecured.map((s) => [s.propertyKey, s.value])),
+          stamped,
+        );
+      }
+    }
+
     // Write audit log (fire-and-forget)
     if (auditable && options.audit && actor !== undefined && oldRecord) {
       const entityId = auditEntityId(updated, oldRecord);
@@ -3448,6 +3866,18 @@ SELECT * FROM upd`;
         { ...oldRecord, ...updated },
         forcedFields,
       );
+      // FLE (piece 7 ratified): secured changes surface in the audit as
+      // ciphertext→ciphertext — the change is evidence, plaintext never
+      // exists here, shredding kills the whole history simultaneously.
+      if (fleUpdateSealed) {
+        for (const entry of fleUpdateSecured) {
+          delta[entry.propertyKey] = {
+            old: fleUpdateOldCiphers?.[entry.sqlName] ?? undefined,
+            new: fleUpdateSealed.bySqlName[entry.sqlName],
+          };
+        }
+      }
+      applyWriteOnlyAuditDelta(meta, delta, Object.keys(finalUpdates as Record<string, unknown>));
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
@@ -3863,12 +4293,27 @@ SELECT * FROM w`;
     }
 
     const ret = buildReturningClause(entity, options.returning);
+    // FLE purge shredding (piece 9 ratified): purging a secured record destroys
+    // its key in the SAME atomic statement — data-modifying CTEs share one
+    // snapshot and commit together by construction, so a purge can never
+    // leave a decryptable orphan behind. The CTE fires only for entities
+    // carrying secured columns; schemas hosting them carry crypto_keys by
+    // the FLE schema-diff contract. "uuid" is always present in w:
+    // buildReturningClause emits it visible (default) or hidden (fields).
+    const hasSecuredColumns = Object.values(meta.columns).some((c) => c.fieldSecured === true);
+    const shredCte = hasSecuredColumns
+      ? `,
+fle_shred AS (
+  UPDATE ${quoteIdent(meta.tableSchema)}."crypto_keys" SET wrapped_dek = NULL, destroyed_at = now()
+  WHERE subject_id IN (SELECT "uuid"::text FROM w) AND destroyed_at IS NULL
+)`
+      : "";
     const sql = `WITH ${this.buildGuardCte(table, matchConds, 1, matchWhere, "hardDelete")},
 w AS (
   DELETE FROM ${table} ${whereClause}
     AND NOT EXISTS (SELECT 1 FROM guard)
   ${ret.clause}
-)
+)${shredCte}
 SELECT * FROM w`;
     const result = await this.db.query(sql, values);
 
@@ -3895,6 +4340,7 @@ SELECT * FROM w`;
         const oldVal = typeof val === "bigint" ? Number(val) : val;
         delta[key] = { old: oldVal, new: null };
       }
+      applyWriteOnlyAuditDelta(meta, delta, []);
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
@@ -3955,12 +4401,17 @@ SELECT * FROM w`;
     const table = getQualifiedTableName(entity);
     const actor = options.actor;
 
+    // FLE (piece 4.6 ratified): cloning a secured entity means open-source
+    // + re-seal under the clone's own fresh key — multi-table topology in
+    // ONE transaction, via the same lazy mini-tx mechanics.
+    const cloneTouchesSecured = Object.values(meta.columns).some((c) => c.fieldSecured === true);
+
     // Seq-bound columns are @Unique — skipped by the copy loop below — so
     // the clone ALLOCATES a fresh value per bound column (a clone never
     // shares the source's unique code). Claim + INSERT share one tx.
     const seqCols = this.seqBoundColumns(meta);
-    if (seqCols.length > 0) {
-      if (actor === undefined) {
+    if (seqCols.length > 0 || cloneTouchesSecured) {
+      if (seqCols.length > 0 && actor === undefined) {
         throw new ValidationError(
           `clone: seq-bound write on ${meta.entityClassName} requires options.actor — the counter claim is audited`,
         );
@@ -3994,6 +4445,11 @@ SELECT * FROM w`;
 
       // Skip excluded fields: PK, unique, clone-tracking
       if (colMeta.isKey || colMeta.isUnique || colMeta.isClone) continue;
+
+      // FLE: secured columns never live in the base table — copying them
+      // here would break the INSERT and leak topology. They are re-sealed
+      // into the clone's ext row below, never verbatim-copied.
+      if (colMeta.fieldSecured === true) continue;
 
       // Reset audit fields
       if (colMeta.isAuditable) {
@@ -4071,8 +4527,65 @@ SELECT * FROM w`;
     // Audit the clone as `CLONE` (fire-and-forget) — full-row delta like
     // INSERT, plus `cloned_from` already carries the source uuid.
     const insertedRow = hydrateEntityRow(meta, insertResult.rows[0] as Record<string, unknown>, ret.rowKeyToSqlName);
+
+    // FLE clone re-seal (piece 2/4.6 ratified — clone = re-seal, never a
+    // ciphertext copy): open the source ext row with the SOURCE subject key,
+    // re-seal the plaintext under the CLONE's own fresh key, write the
+    // clone's ext row — all in this same transaction.
+    let fleCloneSealed: SealedExtValues | undefined;
+    const fleCloneSecuredCols = Object.values(meta.columns).filter((c) => c.fieldSecured === true);
+    if (cloneTouchesSecured && fleCloneSecuredCols.length > 0) {
+      const execute = (sql: string, params: unknown[]) =>
+        this.db.query(sql, params) as Promise<{ rows: unknown[] }>;
+      const securedSqlNames = fleCloneSecuredCols.map((c) => c.sqlName);
+      const sourceCiphers = await readExtRow({
+        schema: meta.tableSchema,
+        tableName: meta.tableName,
+        subject: sourceUuid,
+        securedSqlNames,
+        execute,
+      });
+      const sourceDek = this.fleCustody
+        ? await this.fleCustody.resolveDek({ schema: meta.tableSchema, subject: sourceUuid, execute })
+        : undefined;
+      const opened = sourceDek ? openSealedValues(sourceDek, sourceCiphers) : {};
+      const cloneSecured: SecuredWriteValue[] = fleCloneSecuredCols.map((c) => ({
+        propertyKey: c.propertyKey,
+        sqlName: c.sqlName,
+        value: opened[c.sqlName] ?? null,
+      }));
+      fleCloneSealed = await sealSecuredValues({
+        schema: meta.tableSchema,
+        subject: newUuid,
+        secured: cloneSecured,
+        custody: this.fleCustody,
+        execute,
+      });
+      await writeExtRow({
+        schema: meta.tableSchema,
+        tableName: meta.tableName,
+        subject: newUuid,
+        sealed: fleCloneSealed,
+        execute,
+      });
+    }
+
     if (options.audit && actor !== undefined) {
       const delta = calculateDelta({}, insertedRow);
+      // FLE (piece 7): the clone's secured values surface as ciphertext in
+      // the audit — re-sealed representation, never plaintext.
+      if (fleCloneSealed) {
+        for (const [prop, cipher] of Object.entries(fleCloneSealed.byPropertyKey)) {
+          delta[prop] = { old: undefined, new: cipher };
+        }
+      }
+      applyWriteOnlyAuditDelta(
+        meta,
+        delta,
+        Object.values(meta.columns)
+          .filter((c) => c.writeMode === "only" && c.sqlName in clonedRecord)
+          .map((c) => c.propertyKey),
+      );
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
@@ -4126,6 +4639,62 @@ SELECT * FROM w`;
   ): Promise<BulkResult> {
     if (rows.length === 0) return { received: 0, affected: 0 };
     const meta = getEntityPersistenceMeta(entity);
+
+    // FLE bulk interception (piece 4 ratified): crypto app-side BEFORE rows
+    // enter the temp-table machinery. Wrapper recursion — the stripped rows
+    // re-enter this method and fall through to the base path, so the set-based
+    // atomicity machinery is reused untouched and the whole op rides ONE tx.
+    const fleSecuredCols = Object.values(meta.columns).filter((c) => c.fieldSecured);
+    const rowSecured = (row: Record<string, unknown>): boolean =>
+      Object.keys(row).some((k) => meta.columns[getColumnName(entity, k)]?.fieldSecured && row[k] !== undefined);
+    if (fleSecuredCols.length > 0 && rows.some((r) => rowSecured(r as Record<string, unknown>))) {
+      if (this.poolBound()) {
+        return this.withSeqTx(options, (r) => r.addMany(entity as never, rows as never, options as never));
+      }
+      const uidColMeta = Object.values(meta.columns).find((c) => c.sqlName === "uuid");
+      if (!uidColMeta) {
+        throw new FleSubjectRequiredError(
+          `addMany: ${meta.entityClassName} declares secured fields but has no uuid column — the key subject cannot exist`,
+        );
+      }
+      const schema = meta.tableSchema;
+      const execute = (sql: string, params: unknown[]) =>
+        this.db.query(sql, params) as Promise<{ rows: unknown[] }>;
+      const splits = rows.map((row) => {
+        const rec = { ...(row as Record<string, unknown>) };
+        if (rec[uidColMeta.propertyKey] === undefined) {
+          rec[uidColMeta.propertyKey] = newUuidV7();
+        }
+        const keys = Object.keys(rec).filter((k) => rec[k] !== undefined);
+        const partition = partitionSecuredKeys(meta.columns, (k) => getColumnName(entity, k), keys, rec);
+        const base: Record<string, unknown> = {};
+        for (const k of Object.keys(rec)) {
+          const sql = getColumnName(entity, k);
+          if (!meta.columns[sql]?.fieldSecured) base[k] = rec[k];
+        }
+        return { base, secured: partition.secured, subject: String(rec[uidColMeta.propertyKey]) };
+      });
+      const result = await this.addMany(entity as never, splits.map((x) => x.base) as never, options as never);
+      for (const x of splits) {
+        if (x.secured.length === 0) continue;
+        const sealed = await sealSecuredValues({
+          schema,
+          subject: x.subject,
+          secured: x.secured,
+          custody: this.fleCustody,
+          execute,
+        });
+        await writeExtRow({
+          schema,
+          tableName: options.tableName ?? meta.tableName,
+          subject: x.subject,
+          sealed,
+          execute,
+        });
+      }
+      return result;
+    }
+
     const table = options.tableName
       ? `${quoteIdent(meta.tableSchema)}.${quoteIdent(options.tableName)}`
       : getQualifiedTableName(entity);
@@ -5098,6 +5667,69 @@ WHERE agg.n > 0`;
   ): Promise<BulkResult> {
     if (updates.length === 0) return { received: 0, affected: 0 };
     const meta = getEntityPersistenceMeta(entity);
+
+    // FLE bulk interception (piece 4 ratified): same wrapper recursion as
+    // addMany — secured values are sealed per-row app-side and upserted into
+    // the ext table inside the op transaction; updateMany REQUIRES uuid on
+    // every row carrying secured values (no identity, no key subject).
+    const fleSecuredColsU = Object.values(meta.columns).filter((c) => c.fieldSecured);
+    const rowSecuredU = (row: Record<string, unknown>): boolean =>
+      Object.keys(row).some((k) => meta.columns[getColumnName(entity, k)]?.fieldSecured && row[k] !== undefined);
+    if (fleSecuredColsU.length > 0 && updates.some((r) => rowSecuredU(r as Record<string, unknown>))) {
+      if (this.poolBound()) {
+        return this.withSeqTx(options, (r) => r.updateMany(entity as never, updates as never, options as never));
+      }
+      const uidPropU = Object.values(meta.columns).find((c) => c.sqlName === "uuid")?.propertyKey ?? "uuid";
+      const schemaU = meta.tableSchema;
+      const executeU = (sql: string, params: unknown[]) =>
+        this.db.query(sql, params) as Promise<{ rows: unknown[] }>;
+      const splitsU = updates.map((row) => {
+        const rec = { ...(row as Record<string, unknown>) };
+        if (!rowSecuredU(rec)) return { base: rec, secured: [] as SecuredWriteValue[], subject: "" };
+        if (rec[uidPropU] === undefined) {
+          throw new FleSubjectRequiredError(
+            `updateMany: secured write on ${meta.entityClassName} requires uuid identity in every row — the key subject cannot be derived`,
+          );
+        }
+        const keysU = Object.keys(rec).filter((k) => rec[k] !== undefined);
+        const partition = partitionSecuredKeys(meta.columns, (k) => getColumnName(entity, k), keysU, rec);
+        const base: Record<string, unknown> = {};
+        for (const k of Object.keys(rec)) {
+          const sqlN = getColumnName(entity, k);
+          if (!meta.columns[sqlN]?.fieldSecured) base[k] = rec[k];
+        }
+        return { base, secured: partition.secured, subject: String(rec[uidPropU]) };
+      });
+      // Rows updating ONLY secured fields have no base work — the base
+      // updateMany would correctly reject them ("no columns to update"),
+      // but the ext reseal must still happen. Partition and recurse only
+      // on rows with real base columns.
+      const withBaseWork = splitsU.filter((x) =>
+        Object.keys(x.base).some((k) => k !== "uuid" && k !== "version" && k !== "id"),
+      );
+      const resultU = withBaseWork.length > 0
+        ? await this.updateMany(entity as never, withBaseWork.map((x) => x.base) as never, options as never)
+        : { received: updates.length, affected: 0 };
+      for (const x of splitsU) {
+        if (x.secured.length === 0) continue;
+        const sealed = await sealSecuredValues({
+          schema: schemaU,
+          subject: x.subject,
+          secured: x.secured,
+          custody: this.fleCustody,
+          execute: executeU,
+        });
+        await writeExtRow({
+          schema: schemaU,
+          tableName: options.tableName ?? meta.tableName,
+          subject: x.subject,
+          sealed,
+          execute: executeU,
+        });
+      }
+      return resultU;
+    }
+
     const table = getQualifiedTableName(entity);
     const matchCols = this.resolveBulkMatchColumns(
       meta,
@@ -5314,7 +5946,7 @@ WHERE agg.n > 0`;
       // Zero cost when no write-once column rides the set. Columns derive
       // from the persistence meta — never hand-authored per entity.
       const writeOnceSqlNames = Object.values(meta.columns)
-        .filter((c) => c.writeOnce === true && updateKeys.includes(c.propertyKey))
+        .filter((c) => c.writeMode === "once" && updateKeys.includes(c.propertyKey))
         .map((c) => c.sqlName);
       if (writeOnceSqlNames.length > 0) {
         await client.query(

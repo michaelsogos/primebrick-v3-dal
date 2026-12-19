@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import "reflect-metadata";
 
-import { Entity, Key, Unique, Column, Calculated, Ref, SequenceField, sequenceBoundUuid, IanaOf, ReasonOf, WriteOnce, withColumnConstraints, getEntityPersistenceMeta, EntityBase, Auditable, Deletable, Clonable, SynchronizableField, SynchronizableFieldType, type UUID, type Decimal } from "../src/index.js";
+import { Entity, Key, Unique, Column, Calculated, Ref, SequenceField, sequenceBoundUuid, IanaOf, ReasonOf, withColumnConstraints, getEntityPersistenceMeta, EntityBase, Auditable, Deletable, Clonable, SynchronizableField, SynchronizableFieldType, type UUID, type Decimal } from "../src/index.js";
 import type { EntityMeta } from "@primebrick/core";
 import { setCoreLogTransport, type CoreLogEntry } from "@primebrick/core";
 
@@ -1491,17 +1491,15 @@ describe("@IanaOf", () => {
   });
 });
 
-// ── @WriteOnce — write-once lifecycle (settable while empty, frozen once set) ──
+// ── writeMode:"once" — write-once lifecycle (settable while empty, frozen once set) ──
 
 @Entity("cc_writeonce_docs")
 class CcWriteOnceDocEntity {
   @Key() id!: bigint;
   @Unique() uuid!: UUID;
-  @WriteOnce()
-  @Column({ nullable: true, jsType: "instant" })
+  @Column({ nullable: true, jsType: "instant", writeMode: "once" })
   onboarding_at?: Date;
-  @WriteOnce()
-  @Column({ length: 100, nullable: true })
+  @Column({ length: 100, nullable: true, writeMode: "once" })
   onboarding_time_zone?: string;
   @Column({ length: 100, nullable: true }) name?: string;
 }
@@ -1517,12 +1515,12 @@ const writeOnceMeta = (): EntityMeta => ({
   ],
 });
 
-describe("@WriteOnce", () => {
-  it("emits writeOnce on persistence meta", () => {
+describe('writeMode:"once"', () => {
+  it("emits writeMode on persistence meta", () => {
     const p = getEntityPersistenceMeta(CcWriteOnceDocEntity);
-    expect(p.columns.onboarding_at.writeOnce).toBe(true);
-    expect(p.columns.onboarding_time_zone.writeOnce).toBe(true);
-    expect(p.columns.name.writeOnce).toBeUndefined();
+    expect(p.columns.onboarding_at.writeMode).toBe("once");
+    expect(p.columns.onboarding_time_zone.writeMode).toBe("once");
+    expect(p.columns.name.writeMode).toBeUndefined();
   });
 
   it("serves write_once derived on bound columns, authored and auto-derived alike", () => {
@@ -1549,29 +1547,27 @@ describe("@WriteOnce", () => {
     expect(() => withColumnConstraints(meta, CcWriteOnceDocEntity)).toThrow(/lifecycles contradict/);
   });
 
-  it("rejects @WriteOnce on key columns at meta construction", () => {
+  it("rejects writeMode on key columns at meta construction", () => {
     @Entity("cc_wo_keys")
     class KeyWriteOnce {
       @Key()
-      @WriteOnce()
-      @Column({ length: 20, nullable: false })
+      @Column({ length: 20, nullable: false, writeMode: "once" })
       id!: string;
       @Unique() uuid!: UUID;
     }
-    expect(() => getEntityPersistenceMeta(KeyWriteOnce)).toThrow(/@WriteOnce on a key column/);
+    expect(() => getEntityPersistenceMeta(KeyWriteOnce)).toThrow(/writeMode:"once" on a key column/);
   });
 
-  it("rejects @WriteOnce on sequence-bound columns at meta construction", () => {
+  it("rejects writeMode on sequence-bound columns at meta construction", () => {
     @Entity("cc_wo_seqs")
     class SeqWriteOnce {
       @Key() id!: bigint;
       @Unique() uuid!: UUID;
-      @WriteOnce()
       @SequenceField({ pattern: "S-{seq:4}", step: 1n, start: 1n })
-      @Column({ length: 30, nullable: false })
+      @Column({ length: 30, nullable: false, writeMode: "once" })
       code!: string;
     }
-    expect(() => getEntityPersistenceMeta(SeqWriteOnce)).toThrow(/@WriteOnce on a sequence-bound column/);
+    expect(() => getEntityPersistenceMeta(SeqWriteOnce)).toThrow(/writeMode:"once" on a sequence-bound column/);
   });
 });
 // ── @ReasonOf — reason-column bindings (the @ReasonOf write-path contract) ──

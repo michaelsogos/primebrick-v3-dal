@@ -193,6 +193,95 @@ describe("svc write governance — actor guard, trail gate, bulk ops, hook ctx",
     expect(row.created_by).toBe("session-user");
   });
 
+  // ── bulk hooks — afterWrite must fire on bulk writes, not only single ──
+
+  it("bulk-delete-fires-afterWrite-per-item: every deleted row notifies with op delete and its input uuid", async () => {
+    const calls: [string, unknown][] = [];
+    const svc = dal.entityService<SimpleTestEntity>({
+      entity: SimpleTestEntity as never,
+      actor: () => "session-user",
+      list: { searchableKeys: ["name"], filterableKeys: new Set(["name"]) },
+      hooks: {
+        afterWrite: (op, entity) => {
+          calls.push([op, (entity as { uuid?: unknown }).uuid]);
+        },
+      },
+    });
+    const r1 = await svc.create({ name: "bulk-hook-1" });
+    const r2 = await svc.create({ name: "bulk-hook-2" });
+    calls.length = 0; // ignore the create fires — only the bulk op is under test
+    await svc.bulkDelete([
+      { uuid: r1.uuid, version: r1.version },
+      { uuid: r2.uuid, version: r2.version },
+    ]);
+    const deletes = calls.filter(([op]) => op === "delete").map(([, uuid]) => uuid);
+    expect(deletes).toHaveLength(2);
+    expect(deletes).toEqual(expect.arrayContaining([r1.uuid, r2.uuid]));
+  });
+
+  it("bulk-restore-fires-afterWrite-per-item: every restored row notifies with op restore and its input uuid", async () => {
+    const calls: [string, unknown][] = [];
+    const svc = dal.entityService<SimpleTestEntity>({
+      entity: SimpleTestEntity as never,
+      actor: () => "session-user",
+      list: { searchableKeys: ["name"], filterableKeys: new Set(["name"]) },
+      hooks: {
+        afterWrite: (op, entity) => {
+          calls.push([op, (entity as { uuid?: unknown }).uuid]);
+        },
+      },
+    });
+    const r1 = await svc.create({ name: "bulk-hook-r1" });
+    await svc.delete(r1.uuid, r1.version);
+    calls.length = 0;
+    await svc.bulkRestore([{ uuid: r1.uuid, version: r1.version + 1n }]);
+    const restores = calls.filter(([op]) => op === "restore").map(([, uuid]) => uuid);
+    expect(restores).toEqual([r1.uuid]);
+  });
+
+  it("bulk-update-fires-afterWrite-per-item: every updated row notifies with op update and its input uuid", async () => {
+    const calls: [string, unknown][] = [];
+    const svc = dal.entityService<SimpleTestEntity>({
+      entity: SimpleTestEntity as never,
+      actor: () => "session-user",
+      list: { searchableKeys: ["name"], filterableKeys: new Set(["name"]) },
+      hooks: {
+        afterWrite: (op, entity) => {
+          calls.push([op, (entity as { uuid?: unknown }).uuid]);
+        },
+      },
+    });
+    const r1 = await svc.create({ name: "bulk-hook-u1" });
+    const r2 = await svc.create({ name: "bulk-hook-u2" });
+    calls.length = 0;
+    await svc.bulkUpdate([
+      { uuid: r1.uuid, version: r1.version, name: "bulk-hook-u1x" },
+      { uuid: r2.uuid, version: r2.version, name: "bulk-hook-u2x" },
+    ]);
+    const updates = calls.filter(([op]) => op === "update").map(([, uuid]) => uuid);
+    expect(updates).toHaveLength(2);
+    expect(updates).toEqual(expect.arrayContaining([r1.uuid, r2.uuid]));
+  });
+
+  it("bulk-purge-fires-afterWrite-per-item: every purged row notifies with op purge and its input uuid", async () => {
+    const calls: [string, unknown][] = [];
+    const svc = dal.entityService<SimpleTestEntity>({
+      entity: SimpleTestEntity as never,
+      actor: () => "session-user",
+      list: { searchableKeys: ["name"], filterableKeys: new Set(["name"]) },
+      hooks: {
+        afterWrite: (op, entity) => {
+          calls.push([op, (entity as { uuid?: unknown }).uuid]);
+        },
+      },
+    });
+    const r1 = await svc.create({ name: "bulk-hook-p1" });
+    calls.length = 0;
+    await svc.bulkPurge([{ uuid: r1.uuid, version: r1.version }]);
+    const purges = calls.filter(([op]) => op === "purge").map(([, uuid]) => uuid);
+    expect(purges).toEqual([r1.uuid]);
+  });
+
   // ── tx seam — actor guard fires inside transactions ───────────────────
 
   it("A1: actor guard fires inside dal.transaction (tx writes stay governed)", async () => {

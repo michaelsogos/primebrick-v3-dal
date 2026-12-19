@@ -298,6 +298,22 @@ columns (`updated_at`, `updated_by`, `deleted_at`, `deleted_by`) are force-
 included so the audit trail records who performed the change even when no
 business fields changed.
 
+### Secured and write-only columns in deltas
+
+Two column lifecycles constrain what may persist at-rest in a delta:
+
+- **`@FieldSecured` (FLE)** — the delta carries the CIPHERTEXT representation
+  of secured values, never plaintext: the change is evidence, granted viewers
+  with a live key can still read the history, and crypto-shredding erases the
+  whole history simultaneously.
+- **`@Column({ writeMode: "only" })`** — strictly stronger: the delta keeps
+  only the fact-of-change. The column KEY is present with both sides empty
+  (`{}` over the wire), and the values never persist — not even ciphertext:
+  a never-readable column has no legitimate viewer ever, so preserving any
+  representation would be pure risk surface. This applies uniformly to
+  INSERT, UPDATE, HARD_DELETE and CLONE deltas, and it is enforced in the
+  repository audit funnel — never a consumer responsibility.
+
 ```typescript
 import { Repository } from "@primebrick/dal-pg";
 import type { AuditPort } from "@primebrick/dal-pg";

@@ -27,29 +27,20 @@ export interface BuiltinDeclFactory {
    *  as `make`: permissions/i18n keys derive inside the factory, the SDK
    *  merges these into makeServiceRoutes' `rpc` input verbatim. */
   rpc?: (ctx: BuiltinDeclCtx) => Record<string, unknown>[];
-  /** Nav contribution — appended LAST inside the named sibling's nav/routes
-   *  by createMicroservice (pinned `order` wins at render, unpinned sort alphabetically —
-   *  array position no longer carries ordering semantics). The sibling
-   *  is auto-created when the module declares none. */
+  /** Nav contribution — the core-owned RELATIVE placement shape
+   *  (`group_path` inside the owner module's recursive tree, never a
+   *  legacy sibling_id). The SDK resolves prefix/href and merges it into
+   *  the derived tree at mount; groups are materialized deterministically
+   *  when the module declares none. */
   nav?: (ctx: BuiltinDeclCtx) => BuiltinNavContribution;
 }
 
-export interface BuiltinNavContribution {
-  /** Sibling slug the leaf lives under (always "settings" today). */
-  sibling_id: string;
-  /** i18n key of the auto-created sibling node. */
-  sibling_label_key: string;
-  /** Lucide icon of the auto-created sibling node. */
-  sibling_icon: string;
-  /** Leaf slug inside the sibling (`<ns>/settings/<leaf_id>`). */
-  leaf_id: string;
-  /** i18n key of the leaf label. */
-  label_key: string;
-  /** Lucide icon of the leaf. */
-  icon: string;
-  /** Wire entity the leaf's dict page binds to. */
-  entity: string;
-}
+/** The contribution crossing the seam is the core-owned serializable
+ *  contract — re-exported here so factory authors reference one shape.
+ *  (2026-12 contract wave: the local sibling-shaped interface is retired,
+ *  convergence not patching.) */
+import type { ModuleNavContribution } from "@primebrick/core";
+export type BuiltinNavContribution = ModuleNavContribution;
 
 type RegistryMap = Map<string, BuiltinDeclFactory>;
 

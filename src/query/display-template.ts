@@ -55,3 +55,29 @@ export function renderDisplayTemplate(
 
   return `CASE WHEN COALESCE(${guards.join(", ")}) IS NULL THEN NULL ELSE ${operands.join(" || ")} END`;
 }
+
+/** `${key}` tokens interpolate against the raw hydrated row — the JS twin
+ *  of `renderDisplayTemplate`. `undefined` when EVERY token resolves to a
+ *  null/undefined prop (same NULL-verdict the SQL renderer emits).
+ *
+ *  This is the piece-5 display semantic for secured columns: the template
+ *  can never SQL-render ciphertext, so the read path projects/fetches the
+ *  values, decrypts them at the ONE edge, and composes the display name
+ *  in memory — one read semantic for every tier. */
+export function materializeDisplayTemplate(template: string, row: Record<string, unknown>): string | undefined {
+  let anyValue = false;
+  const out = template.replace(/\$\{([^}]+)\}/g, (_m, k: string) => {
+    const v = row[k.trim()];
+    if (v !== null && v !== undefined) anyValue = true;
+    return v === null || v === undefined ? "" : String(v);
+  });
+  return anyValue ? out : undefined;
+}
+
+/** Token keys of a display template — construction-time analysis driver:
+ *  which columns the template references, so the read path can tell
+ *  SQL-renderable templates from secured ones (ciphertext can never
+ *  SQL-render — the app-side composition path owns those). */
+export function displayTemplateKeys(template: string): string[] {
+  return [...template.matchAll(TOKEN)].map((m) => m[1].trim());
+}

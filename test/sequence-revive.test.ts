@@ -184,4 +184,21 @@ describe("sequenceRevive — atomic generation handover", () => {
     expect((prev.switch_at as Date).toISOString()).toBe("2027-01-20T00:00:00.000Z");
     expect(prev.deleted_at).toBeNull(); // Jan-20 not reached at now=Jan-5
   });
+  it("unpinned now — the production path the chancellor job fires (no pinned instant)", async () => {
+    // The scheduled job calls sequenceRevive({ actor }) with NO `now` —
+    // every pinned case above exercises a different SQL shape than the one
+    // production runs. Regression net for the live failure proven 4/4 in
+    // chancellor.job_runs: "could not determine data type of parameter $1".
+    await seedReviving({ expire: "2026-01-01T00:00:00Z", sw: "2026-01-11T00:00:00Z" });
+    const rep = await repo.sequenceRevive({ actor: ACTOR });
+    expect(rep.revived.length).toBeGreaterThanOrEqual(1);
+    const rows = await seqRows();
+    const next = rows.find((r) => r.revived_from !== null)!;
+    expect(next).toBeDefined();
+    expect(next.revived_by).toBe(ACTOR);
+    // the generation owning real-now carries an expire in the future —
+    // the chain caught up one real period at a time
+    expect((next.expire_at as Date).getTime()).toBeGreaterThan(Date.now());
+  });
 });
+

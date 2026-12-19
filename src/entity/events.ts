@@ -53,8 +53,8 @@ export type EntityWriteAction =
  * event's own domain content.
  */
 export interface EntityEventEnvelope {
-  /** Contract version — 2 (the `{event,entity}` shape; 1 was flat). */
-  schema: 2;
+  /** Contract version — 3 (`entity_diff` write state; 2 used `entity`). */
+  schema: 3;
   /** Publishing service code ("ai", "job", "be"). */
   service: string;
   /** The NATS subject the event was published on — self-describing
@@ -77,8 +77,8 @@ export interface EntityEventEnvelope {
 
 export interface EntityEvent {
   event: EntityEventEnvelope;
-  /** Entity-state section — the single-row specialization. */
-  entity: {
+  /** Write-diff section — the lifecycle/write specialization. */
+  entity_diff: {
     /** Pre-write row — optimistic-lock oldRecord; null on create/bulk. */
     before: Record<string, unknown> | null;
     /** Post-write row — the RETURNING projection; null on bulk. */
@@ -105,7 +105,7 @@ export interface EntityEvent {
  *  the transport route; the port stamps both). */
 export interface EntityEventDraft {
   event: Omit<EntityEventEnvelope, "service" | "subject">;
-  entity: EntityEvent["entity"];
+  entity_diff: EntityEvent["entity_diff"];
   entities?: EntityEvent["entities"];
 }
 
@@ -126,7 +126,7 @@ export type EntityEventsConfig = false | { except?: readonly EntityWriteAction[]
  *  `EntityPersistenceMeta.events` (`EntityEventsConfig`). */
 
 /** JSON Schema for `endpoints.events` payload_schema + wire docs —
- *  the `{event,entity,entities}` contract (schema:2). `emitted_by` declares
+ *  the `{event,entity_diff,entities}` lifecycle contract (schema:3). `emitted_by` declares
  *  `format:"actor_token"` — actor tokens may be uuids OR `system:<code>`,
  *  so `uuid` would lie. */
 export const ENTITY_EVENT_SCHEMA: Record<string, unknown> = {
@@ -137,7 +137,7 @@ export const ENTITY_EVENT_SCHEMA: Record<string, unknown> = {
       type: "object",
       required: ["schema", "service", "subject", "emitted_at", "emitted_by", "action", "entity", "uuid"],
       properties: {
-        schema: { const: 2 },
+        schema: { const: 3 },
         service: { type: "string", x_label_key: "app.entity_events.event.service" },
         subject: { type: "string", x_label_key: "app.entity_events.event.subject" },
         emitted_at: { type: "string", format: "date-time", x_label_key: "app.entity_events.event.emitted_at" },
@@ -154,14 +154,14 @@ export const ENTITY_EVENT_SCHEMA: Record<string, unknown> = {
         version: { type: "integer", x_label_key: "app.entity_events.event.version" },
       },
     },
-    entity: {
+    entity_diff: {
       type: "object",
-      x_label_key: "app.entity_events.entity",
+      x_label_key: "app.entity_events.entity_diff",
       required: ["before", "after", "delta"],
       properties: {
-        before: { type: ["object", "null"], x_label_key: "app.entity_events.entity.before" },
-        after: { type: ["object", "null"], x_label_key: "app.entity_events.entity.after" },
-        delta: { type: ["object", "null"], x_label_key: "app.entity_events.entity.delta" },
+        before: { type: ["object", "null"], x_label_key: "app.entity_events.entity_diff.before" },
+        after: { type: ["object", "null"], x_label_key: "app.entity_events.entity_diff.after" },
+        delta: { type: ["object", "null"], x_label_key: "app.entity_events.entity_diff.delta" },
       },
     },
     entities: {

@@ -228,9 +228,34 @@ type ColumnRegistration = {
    *  the write-once + badge + no-form-widget lifecycle and auto-derives
    *  the graph/vocabulary companion dict entities. */
   reasonOf?: string;
-  /** `@WriteOnce()` — write-once lifecycle declaration: settable while
-   *  empty, frozen once set, forever. Derives the served `write_once`. */
-  writeOnce?: boolean;
+  /** `@Column({ writeMode })` — write-path lifecycle declaration (unified
+   *  enum, ratified arch-object-storage lane sessione 5g):
+   *  `undefined`/`"full"` — normal write+read; `"once"` — settable while
+   *  empty, frozen once set, forever (derives the served `write_once`);
+   *  `"only"` — writable, NEVER readable through generic read paths
+   *  (derives the served `write_only`; the value never leaves PG on
+   *  list/get/stream/echoes — only explicit code-authored svc.find/query
+   *  projections can read it, the OWASP automated-delivery seam). */
+  writeMode?: "full" | "once" | "only";
+  /** `@FieldSecured(...)` — FLE declaration (piece 3 ratified): the column
+   *  value is sealed per-record before the SQL write funnel and never
+   *  persists plaintext. The column physically lives in the `<table>_pii`
+   *  artifact, never in the base table. */
+  fieldSecured?: boolean;
+  /** Hot mirror per column (piece 6 ratified): the value is ALSO mirrored
+   *  plaintext in the owner-process RAM query index (exact/LIKE/sort
+   *  power). Absent = cold — display-only decrypt, zero query power. It is
+   *  always encrypted at rest either way: hot is never a tier of
+   *  protection, only a query-power mirror. */
+  securedHot?: boolean;
+  /** `personal_data` marker (piece 9 ratified): the column carries data of
+   *  the person — one marked column drags the row into the erasure chain.
+   *  Names WHAT the data is, stable across regulations (GDPR/CCPA/…). */
+  personalData?: boolean;
+  /** `@OwnershipEdge("entity")` — the FK column carries the ownership edge
+   *  fact: the row's data subject is owned through the named entity,
+   *  cascading erasure semantics (piece 3.4 ratified). */
+  ownershipEdge?: string;
 };
 
 /**
@@ -269,6 +294,15 @@ export type ColumnOptions = {
   default?: ColumnDefault;
   /** Runtime hydration hint for JSON round-trips — see `ColumnRegistration.jsType`. */
   jsType?: JsType;
+  /** Write-path lifecycle (unified enum — supersedes the retired `@WriteOnce`
+   *  decorator, hard-cut arch-object-storage lane): `"full"` is the default
+   *  (normal write+read — explicit restatement allowed but redundant);
+   *  `"once"` settable while empty, frozen once set forever; `"only"` writable
+   *  but NEVER served on generic read paths — the column never leaves PG on
+   *  list/get/stream/export/echoes, the served meta carries the derived
+   *  `write_only` fact, and only explicit code-authored svc.find/query
+   *  projections read it back (the internal automated-consumer seam). */
+  writeMode?: "full" | "once" | "only";
   /** Cast type to apply when this field is used in JOIN ON clause (e.g., 'uuid') */
   castInJoin?: string;
 };
@@ -595,10 +629,11 @@ function assertNonEmptyColumnOptions(o: ColumnOptions): void {
     o.defaultSql === undefined &&
     o.default === undefined &&
     o.jsType === undefined &&
-    o.castInJoin === undefined
+    o.castInJoin === undefined &&
+    o.writeMode === undefined
   ) {
     throw new TypeError(
-      "@Column({ … }) requires at least one of: sqlName, pgType, length, precision/scale, nullable, defaultSql, default, jsType, castInJoin"
+      "@Column({ … }) requires at least one of: sqlName, pgType, length, precision/scale, nullable, defaultSql, default, jsType, castInJoin, writeMode"
     );
   }
 }
@@ -636,6 +671,7 @@ export function Column(sqlNameOrOpts: string | ColumnOptions): PropertyDecorator
       if (sqlNameOrOpts.defaultSql !== undefined) col.defaultSql = sqlNameOrOpts.defaultSql;
       if (sqlNameOrOpts.jsType !== undefined) col.jsType = sqlNameOrOpts.jsType;
       if (sqlNameOrOpts.castInJoin !== undefined) col.castInJoin = sqlNameOrOpts.castInJoin;
+      if (sqlNameOrOpts.writeMode !== undefined && sqlNameOrOpts.writeMode !== "full") col.writeMode = sqlNameOrOpts.writeMode;
     }
   };
 }
@@ -1017,9 +1053,37 @@ export function ReasonOf(parentField: string): PropertyDecorator {
  *  lifecycle). On an `@IanaOf` pair the freeze is atomic on the pair: once
  *  the instant is first written both columns freeze. */
 export function WriteOnce(): PropertyDecorator {
+  throw new TypeError(
+    "@WriteOnce() was hard-cut — migrate to @Column({ writeMode: \"once\" }) (unified writeMode enum: full|once|only). " +
+      "The decorator no longer registers anything; this throw is the migration signpost, never a runtime path",
+  );
+}
+
+/** FLE declaration (piece 3 ratified) — the column is sealed per-record
+ *  before the SQL write funnel; plaintext never persists. It is ALWAYS
+ *  encrypted at rest: `hot` only mirrors the value plaintext in the
+ *  owner-process RAM query index (exact/LIKE/sort power — piece 6);
+ *  absent hot = cold, display-only decrypt, zero query power.
+ *  `personal_data` marks data of the person — one marked column drags the
+ *  row into the erasure chain (piece 9). Hard-uniqueness is composition,
+ *  never an option here: `@Unique()` + `@FieldSecured()` on the same
+ *  column — the derivation intercepts the combination (piece 12.3). */
+export function FieldSecured(opts?: { hot?: boolean; personal_data?: boolean }): PropertyDecorator {
   return function (target: object, propertyKey: string | symbol) {
     const ctor = (target as { constructor: Function }).constructor;
-    touchColumn(ctor, propertyKey).writeOnce = true;
+    const col = touchColumn(ctor, propertyKey);
+    col.fieldSecured = true;
+    if (opts?.hot === true) col.securedHot = true;
+    if (opts?.personal_data === true) col.personalData = true;
+  };
+}
+
+/** Ownership edge declaration (piece 3.4 ratified) — placed on the FK
+ *  column: the row's data subject is owned through the named entity. */
+export function OwnershipEdge(entity: string): PropertyDecorator {
+  return function (target: object, propertyKey: string | symbol) {
+    const ctor = (target as { constructor: Function }).constructor;
+    touchColumn(ctor, propertyKey).ownershipEdge = entity;
   };
 }
 
@@ -1447,9 +1511,21 @@ export type EntityPersistenceMeta = {
        *  reason column annotates. Derives write-once + badge + no-form-widget
        *  on the served meta; the class owns the binding. */
       reasonOf?: string;
-      /** `@WriteOnce` — write-once lifecycle: settable while empty, frozen
-       *  once set. Derives the served `write_once`; the class owns it. */
-      writeOnce?: boolean;
+      /** `@Column({ writeMode })` — the write-path lifecycle fact, resolved.
+       *  `"once"` derives the served `write_once`, `"only"` the served
+       *  `write_only`; the class owns it. */
+      writeMode?: "once" | "only";
+      /** `@FieldSecured` — FLE declaration: sealed per-record before the
+       *  write funnel; physically lives in the `<table>_pii` artifact. */
+      fieldSecured?: boolean;
+      /** Hot mirror (piece 6) — plaintext in the RAM query index; absent
+       *  = cold, display-only. Always encrypted at rest either way. */
+      securedHot?: boolean;
+      /** `personal_data` marker (piece 9) — drags the row into the
+       *  erasure chain. */
+      personalData?: boolean;
+      /** `@OwnershipEdge` — FK column carrying the ownership edge fact. */
+      ownershipEdge?: string;
       castInJoin?: string;
       /** `@Partition()` — RANGE partition key marker + options. */
       isPartition?: boolean;
@@ -1674,8 +1750,8 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
       const boundName = `${tableName}.${reg.sqlName}`;
       entry.seqBound = { ...reg.seqBound, name: boundName, uuid: sequenceBoundUuid(boundName) };
     }
-    if (reg.writeOnce === true) {
-      // Positive-form enforcement: write-once is a USER-write lifecycle —
+    if (reg.writeMode !== undefined) {
+      // Positive-form enforcement: write lifecycles are USER-write contracts —
       // server-owned values (keys, audit/deletion/sync/clone bookkeeping,
       // partition/retention structure, sequence-generated) have no such
       // nature and the combination is a boot error, never a runtime surprise.
@@ -1690,18 +1766,61 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
         : undefined;
       if (facet !== undefined) {
         throw new TypeError(
-          `${entityClassName}.${propertyKey}: @WriteOnce on a ${facet} column — ` +
-            `write-once is a user-write lifecycle on plain business columns`,
+          `${entityClassName}.${propertyKey}: writeMode:"${reg.writeMode}" on a ${facet} column — ` +
+            `write lifecycles are user-write contracts on plain business columns`,
         );
       }
-      entry.writeOnce = true;
+      // `"full"` is the absent-default — never a stored fact: the options
+      // type admits it for explicitness, the representation stays narrow.
+      entry.writeMode = reg.writeMode === "full" ? undefined : reg.writeMode;
     }
     if (reg.castInJoin !== undefined) entry.castInJoin = reg.castInJoin;
     if (reg.isPartition !== undefined) entry.isPartition = reg.isPartition;
     if (reg.partitionOpts !== undefined) entry.partitionOpts = reg.partitionOpts;
     if (reg.isRetention !== undefined) entry.isRetention = reg.isRetention;
     if (reg.retentionOpts !== undefined) entry.retentionOpts = reg.retentionOpts;
+    if (reg.fieldSecured === true) {
+      entry.fieldSecured = true;
+      if (reg.securedHot === true) entry.securedHot = true;
+      if (reg.personalData === true) entry.personalData = true;
+      // piece 12.3: uniqueness enforcement IS query power — it requires
+      // the RAM index plane by construction. cold+unique contradicts the
+      // cold contract (display-only, never queryable): illegal state
+      // irrepresentable, boot error.
+      if (reg.isUnique === true && reg.securedHot !== true) {
+        throw new Error(
+          `entity: column "${reg.sqlName}" combines @Unique() + @FieldSecured() without hot — ` +
+            `uniqueness enforcement requires the RAM query plane; declare @FieldSecured({ hot: true }) or drop @Unique()`,
+        );
+      }
+    }
+    if (reg.ownershipEdge !== undefined) entry.ownershipEdge = reg.ownershipEdge;
     columns[reg.sqlName] = entry;
+  }
+
+  // ── FLE anonymize capability auto-derivation (piece 7.5, Q-mixin-B
+  //    ratified): `@FieldSecured` IS the declaration — any entity carrying
+  //    at least one secured column gains the system-owned write-once
+  //    `anonymized_at` audit-class column during meta collection. Never a
+  //    mixin you can forget: the illegal state is impossible to represent.
+  //    Schema-diff/migrations see it as any column; the erasure operation
+  //    of piece 9 writes it once (null → timestamp). */
+  const hasSecuredColumns = Object.values(columns).some((c) => c.fieldSecured === true);
+  if (hasSecuredColumns && columns.anonymized_at === undefined) {
+    columns.anonymized_at = {
+      propertyKey: "anonymized_at",
+      sqlName: "anonymized_at",
+      isKey: false,
+      isUnique: false,
+      inferredPgType: "timestamptz",
+      usePostgresIdentity: false,
+      nullable: true,
+      writeMode: "once",
+      // The system-derived declaration carries no source annotation — the
+      // canonical semantic channel pins the type instead: `instant` resolves
+      // timestamptz in both the runtime cascade and the schema pipeline.
+      jsType: "instant",
+    };
   }
 
   // ── @IanaOf resolution — the binding is class-internal, so validation
@@ -2222,4 +2341,14 @@ export function getEntityPersistenceMeta(ctor: EntityClass, tableSchema?: string
     columns,
     calculated,
   };
+}
+
+/** FLE physical invariant (piece 4/12 ratified) — the columns that PHYSICALLY
+ *  exist in the base table: every declared column EXCEPT `@FieldSecured` ones,
+ *  which live exclusively in the `<table>_pii` ext artifact. Every SQL builder
+ *  enumerating columns against the base table (projection, RETURNING, temp
+ *  tables) MUST use this — enumerating `meta.columns` raw would reference
+ *  columns the base never carries (fail-loud SQL at best). */
+export function physicalBaseColumns(meta: EntityPersistenceMeta): EntityPersistenceMeta["columns"][string][] {
+  return Object.values(meta.columns).filter((c) => c.fieldSecured !== true);
 }

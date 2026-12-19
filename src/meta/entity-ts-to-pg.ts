@@ -312,8 +312,8 @@ const PG_TYPE_ALLOWED: Record<string, readonly string[]> = {
   object: ["jsonb", "json"],
   "string[]": ["text[]", "varchar[]", "jsonb", "json"],
   "UUID[]": ["uuid[]"],
-  "number[]": ["float8[]", "float4[]", "int4[]", "int2[]", "numeric[]"],
-  "bigint[]": ["int8[]", "numeric[]"],
+  "number[]": ["float8[]", "float4[]", "int4[]", "int2[]"],
+  "bigint[]": ["int8[]"],
   "boolean[]": ["boolean[]"],
   "Decimal[]": ["numeric[]"],
 };

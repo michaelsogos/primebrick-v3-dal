@@ -1,0 +1,186 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "primebrick-npm-dal-pg-licensing",
+  "documentNamespace": "https://primebrick.dev/spdx/npm-dal-pg/any",
+  "creationInfo": {
+    "creators": [
+      "Tool: primebrick-licensing-engine"
+    ],
+    "created": "build-time"
+  },
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-Package-bignumber.js-9.3.1",
+      "name": "bignumber.js",
+      "versionInfo": "9.3.1",
+      "downloadLocation": "https://github.com/MikeMcl/bignumber.js",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright © `<2025>` `Michael Mclaughlin`"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-json-bigint-1.0.0",
+      "name": "json-bigint",
+      "versionInfo": "1.0.0",
+      "downloadLocation": "git@github.com:sidorares/json-bigint",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) 2013 Andrey Sidorov"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-pg-cloudflare-1.4.1",
+      "name": "pg-cloudflare",
+      "versionInfo": "1.4.1",
+      "downloadLocation": "git://github.com/brianc/node-postgres",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) 2010 - 2021 Brian Carlson"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-pg-connection-string-2.14.1",
+      "name": "pg-connection-string",
+      "versionInfo": "2.14.1",
+      "downloadLocation": "https://github.com/brianc/node-postgres/tree/master/packages/pg-connection-string",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) 2014 Iced Development"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-pg-cursor-2.22.1",
+      "name": "pg-cursor",
+      "versionInfo": "2.22.1",
+      "downloadLocation": "git://github.com/brianc/node-postgres",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) 2010 - 2021 Brian Carlson"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-pg-int8-1.0.1",
+      "name": "pg-int8",
+      "versionInfo": "1.0.1",
+      "downloadLocation": "https://github.com/charmander/pg-int8",
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "Copyright © 2017, Charmander <~@charmander.me>"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-pg-pool-3.14.0",
+      "name": "pg-pool",
+      "versionInfo": "3.14.0",
+      "downloadLocation": "https://github.com/brianc/node-postgres/tree/master/packages/pg-pool#readme",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) 2017 Brian M. Carlson"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-pg-protocol-1.16.1",
+      "name": "pg-protocol",
+      "versionInfo": "1.16.1",
+      "downloadLocation": "git://github.com/brianc/node-postgres",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) 2010 - 2021 Brian Carlson"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-pg-query-stream-4.17.1",
+      "name": "pg-query-stream",
+      "versionInfo": "4.17.1",
+      "downloadLocation": "git://github.com/brianc/node-postgres",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) 2013 Brian M. Carlson"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-pg-types-2.2.0",
+      "name": "pg-types",
+      "versionInfo": "2.2.0",
+      "downloadLocation": "https://github.com/brianc/node-pg-types",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-pg-8.23.1",
+      "name": "pg",
+      "versionInfo": "8.23.1",
+      "downloadLocation": "https://github.com/brianc/node-postgres",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) 2010 - 2021 Brian Carlson"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-pgpass-1.0.5",
+      "name": "pgpass",
+      "versionInfo": "1.0.5",
+      "downloadLocation": "https://github.com/hoegaarden/pgpass",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-postgres-array-2.0.0",
+      "name": "postgres-array",
+      "versionInfo": "2.0.0",
+      "downloadLocation": "bendrucker/postgres-array",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) Ben Drucker <bvdrucker@gmail.com> (bendrucker.me)"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-postgres-bytea-1.0.1",
+      "name": "postgres-bytea",
+      "versionInfo": "1.0.1",
+      "downloadLocation": "bendrucker/postgres-bytea",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) Ben Drucker <bvdrucker@gmail.com> (bendrucker.me)"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-postgres-date-1.0.7",
+      "name": "postgres-date",
+      "versionInfo": "1.0.7",
+      "downloadLocation": "bendrucker/postgres-date",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) Ben Drucker <bvdrucker@gmail.com> (bendrucker.me)"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-postgres-interval-1.2.0",
+      "name": "postgres-interval",
+      "versionInfo": "1.2.0",
+      "downloadLocation": "bendrucker/postgres-interval",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) Ben Drucker <bvdrucker@gmail.com> (bendrucker.me)"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-reflect-metadata-0.2.2",
+      "name": "reflect-metadata",
+      "versionInfo": "0.2.2",
+      "downloadLocation": "http://rbuckton.github.io/reflect-metadata",
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "copyright owner or entity authorized by the copyright owner that is granting the License."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-split2-4.2.0",
+      "name": "split2",
+      "versionInfo": "4.2.0",
+      "downloadLocation": "https://github.com/mcollina/split2",
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "Copyright (c) 2014-2018, Matteo Collina <hello@matteocollina.com>"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-xtend-4.0.2",
+      "name": "xtend",
+      "versionInfo": "4.0.2",
+      "downloadLocation": "https://github.com/Raynos/xtend",
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "Copyright (c) 2012-2014 Raynos."
+    }
+  ]
+}

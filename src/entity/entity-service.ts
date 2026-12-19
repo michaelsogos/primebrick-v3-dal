@@ -54,9 +54,10 @@ import {
   type JoinExpr,
 } from "../query/dsl.js";
 import { buildAuditableJoinsSelective } from "../audit/auditable-joins.js";
-import { renderDisplayTemplate } from "../query/display-template.js";
+import { renderDisplayTemplate, materializeDisplayTemplate, displayTemplateKeys } from "../query/display-template.js";
+import { RamQueryIndex, ramIndexRegister } from "../query/ram-index.js";
 import { getSchemaDomain } from "../meta/schema-domain.js";
-import { lookupEntityService, registerEntityService } from "./entity-registry.js";
+import { lookupEntityService, registerEntityService, entityApiName } from "./entity-registry.js";
 import { AuditLogEntity } from "../audit/audit-log-entity.js";
 import { UserProfileRefEntity } from "../entities/user-profile-ref-entity.js";
 import { ServiceRegistryRefEntity } from "../entities/service-registry-ref-entity.js";
@@ -207,6 +208,31 @@ export interface EntityServiceConfig<TEntity> {
   events?: import("./events.js").EntityEventPort;
   /** Actor supplier for audit stamping (e.g. SDK `requireActor`). */
   actor?: () => string;
+  /**
+   * Permission-set supplier for ownership enforcement — same injection
+   * pattern as `actor` (the SDK wires the ALS session's flattened grants).
+   * Returning `undefined` means the session carries no permission truth and
+   * is treated as UNPRIVILEGED (fail-closed) — never as an escalation.
+   */
+  permissions?: () => ReadonlySet<string> | undefined;
+  /**
+   * Row-level ownership binding — the declarative ONLY_MINE contract.
+   * When present, every read/write operation is scope-enforced: actors who
+   * lack the op's escalation permission mechanically derived from `scope`
+   * (list → `{scope}.read.all`, get → `{scope}.read.single`, update/delete/
+   * restore → `{scope}.{op}.single`) only ever reach rows whose `field`
+   * column equals their own actor uuid. The forced predicate composes
+   * AND-wise OUTSIDE the client filter bundle (never widenable, even with
+   * a crafted OR connector); foreign rows answer NotFoundError — existence
+   * is never leaked through a 403. Bypasses, by design: the `"system"`
+   * actor (seeds/jobs/system keys) and session-less internal paths.
+   */
+  ownership?: {
+    /** Owner column key — the auditable `created_by` by convention. */
+    field: string;
+    /** Permission scope for escalation derivation (e.g. `ai.ai_conversation`). */
+    scope: string;
+  };
   /** Audit trail table override — default `${tableName}_audit`. */
   auditTableName?: string;
   /** The entity's OWN display template (`"${name} (${code})"` syntax —
@@ -682,8 +708,16 @@ function toDto<T>(row: T): T {
 
 function projectAllExceptSurrogateId(entity: EntityClass): FieldProjector[] {
   const meta = getEntityPersistenceMeta(entity);
+  // FLE physical invariant: `@FieldSecured` columns never live in the base
+  // table — projecting them against it is impossible by construction. The
+  // read path (M4) will serve them app-side; here they are simply absent.
+  // writeMode:"only" (arch-object-storage lane, ratified): the column is
+  // write-never-read — excluded from EVERY projection this shared builder
+  // feeds (read paths AND write echoes), so PG never returns it on generic
+  // paths and no downstream strip logic is ever load-bearing for it. The
+  // only escape is explicit code-authored svc.find/query projections.
   return Object.values(meta.columns)
-    .filter((c) => !(c.isKey && c.sqlName === "id"))
+    .filter((c) => !(c.isKey && c.sqlName === "id") && c.fieldSecured !== true && c.writeMode !== "only")
     .map((c) => Project.field(field(entity, c.propertyKey as never)));
 }
 
@@ -770,6 +804,69 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     return cfg.auditPort ?? makeTableAuditPort(active);
   };
   const actor = () => cfg.actor?.() ?? "system";
+
+  // ── Ownership enforcement (the declarative ONLY_MINE contract) ──────
+  // `ownershipActor(opSuffix)` resolves the actor a row must be owned by
+  // for THIS operation, or null when no enforcement applies. Bypasses by
+  // design: no binding configured; session-less internal paths (requireActor
+  // throws outside ALS — that IS the seeds/jobs/system world); the
+  // "system" actor literal; actors whose flattened grants match the
+  // escalation permission (`*`, exact, or `prefix.*` wildcard literals —
+  // the same semantics role_mappings expansions carry). A session without
+  // permission truth is UNPRIVILEGED — fail-closed, never an escalation.
+  const permissionGrantedLike = (perms: ReadonlySet<string>, required: string): boolean => {
+    if (perms.has("*") || perms.has(required)) return true;
+    for (const p of perms) {
+      if (!p.endsWith(".*")) continue;
+      if (required.startsWith(p.slice(0, -1))) return true;
+    }
+    return false;
+  };
+  const ownershipActor = (opSuffix: string): string | null => {
+    const own = cfg.ownership;
+    if (!own) return null;
+    let resolved: string;
+    try {
+      resolved = actor();
+    } catch {
+      return null; // no session — internal/system path, bypass by design
+    }
+    // `"system"` literal and `"system:<code>"` internal actors (the sanctioned
+    // service-initiated path shape) are never ownership-scoped — they operate
+    // on the fleet, not on their own behalf.
+    if (!resolved || resolved === "system" || resolved.startsWith("system:")) return null;
+    const perms = cfg.permissions?.();
+    if (!perms) return resolved; // fail-closed — unprivileged session
+    if (permissionGrantedLike(perms, `${own.scope}.${opSuffix}`)) return null;
+    return resolved;
+  };
+  /** The forced ownership predicate as a standalone top-level filter — it
+   *  composes AND-wise with the grouped client bundle regardless of the
+   *  client connector, so a crafted OR can never widen the scope. */
+  const ownershipFilter = (ownerActor: string): FilterExpr =>
+    Filter.fieldValue(field(cfg.entity, cfg.ownership!.field as never), "=", ownerActor);
+  /** Write-path guard — the owner column is immutable after creation, so a
+   *  pre-read can never go stale: there is no TOCTOU window by construction.
+   *  Missing and foreign rows are indistinguishable — the same NotFoundError
+   *  the unowned get produces, existence never leaked. */
+  const assertOwnershipWrite = async (uuid: string, opSuffix: string): Promise<void> => {
+    const ownerActor = ownershipActor(opSuffix);
+    if (ownerActor === null) return;
+    const own = cfg.ownership!;
+    const row = (await repo.find(
+      cfg.entity,
+      [{ kind: "field", field: field(cfg.entity, own.field as never) }] as never,
+      {
+        filters: [Filter.fieldValue(field(cfg.entity, "uuid" as never), "=", uuid)],
+        throwIfNotFound: false,
+        deletedRecords: "INCLUDED",
+      } as never,
+    )) as unknown as Record<string, unknown> | null;
+    if (!row || String(row[own.field]) !== ownerActor) {
+      throw new NotFoundError(`The requested ${meta.entityClassName} could not be found`);
+    }
+  };
+
   // Event plumbing for every write site: the port (emission gated by the
   // entity's `events` meta inside the repo) plus `eventActor` — the
   // resolved caller for NON-auditable entities, whose `actor` is rejected
@@ -850,6 +947,73 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
   const selfDisplaySql = cfg.display
     ? renderDisplayTemplate(cfg.display, cfg.entity, "clone_src")
     : undefined;
+  /** Display-name × secured analysis (piece 5 ratified — "il display passa
+   *  sempre dal decrypt del ciphertext ext, una sola semantica di lettura
+   *  per tutti i tier"): a display template referencing a secured column
+   *  can NEVER SQL-render — the base table physically cannot carry the
+   *  column and ciphertext is noise to SQL. The clone-lineage join is
+   *  then dropped from the SQL and the display composes app-side:
+   *  values travel as ciphertext, decrypt at the ONE edge, materialize
+   *  in memory — the audit-delta-refs precedent generalized. */
+  const selfDisplaySecured = cfg.display != null
+    && displayTemplateKeys(cfg.display).some((k) => meta.columns[k]?.fieldSecured === true);
+
+  /** RAM query index (piece 6 ratified) — the ONLY query plane for hot
+   *  secured columns. Lazy-constructed at first secured query; registered
+   *  process-locally so the repository write-through feeds it. Completeness
+   *  invariant by construction: pre-warm writes ride the scan, post-warm
+   *  writes ride the write-through. */
+  const hotSecuredCols = Object.values(meta.columns).filter(
+    (c) => c.fieldSecured === true && c.securedHot === true,
+  );
+  const hotSecuredKeys = new Set(hotSecuredCols.map((c) => c.propertyKey));
+  let ramIndexInstance: RamQueryIndex | null = null;
+  const ensureRamIndex = (): RamQueryIndex => {
+    if (ramIndexInstance) return ramIndexInstance;
+    const active = repo as import("../repository/repository.js").Repository;
+    const ports = active.fleDecryptPorts?.();
+    if (!ports) {
+      throw new Error(
+        `FLE query-plane: ${meta.entityClassName} carries hot secured columns but no custody port is configured — the RAM index cannot warm`,
+      );
+    }
+    ramIndexInstance = new RamQueryIndex(
+      meta.tableSchema,
+      meta.tableName,
+      hotSecuredCols.map((c) => ({
+        propertyKey: c.propertyKey,
+        sqlName: c.sqlName,
+        pgType: c.pgType ?? c.inferredPgType,
+      })),
+      { custody: ports.custody, execute: ports.execute },
+    );
+    ramIndexRegister(meta.tableSchema, meta.tableName, ramIndexInstance, entityApiName(cfg.entity));
+    return ramIndexInstance;
+  };
+  /** SQL-plane substring wrapping parity: LIKE/ILIKE string values without
+   *  `%` are wrapped as `%value%` by the SQL filter translation — the index
+   *  evaluation applies the identical wrapping so the two planes answer
+   *  the same question. */
+  const wrapSubstringLike = (op: string, value: unknown): unknown => {
+    const upper = op.toUpperCase();
+    if ((upper === "ILIKE" || upper === "LIKE") && typeof value === "string" && !value.includes("%")) {
+      return `%${value}%`;
+    }
+    return value;
+  };
+  const combineUuidSets = (sets: Array<Set<string>>, connector: string): Set<string> => {
+    if (sets.length === 0) return new Set();
+    if (connector.toUpperCase() === "OR") {
+      const out = new Set<string>();
+      for (const s of sets) for (const u of s) out.add(u);
+      return out;
+    }
+    const out = new Set<string>(sets[0]);
+    for (const s of sets.slice(1)) {
+      for (const u of [...out]) if (!s.has(u)) out.delete(u);
+    }
+    return out;
+  };
   /** Domain `@Ref` display joins — every ref column whose target entity
    *  resolved inside this service's registry gets a LEFT JOIN projecting
    *  `{key}_name` off the target's OWN display template (the same
@@ -860,6 +1024,19 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
    *  falls back to the raw uuid and the record sheet still drills
    *  through the target service's own endpoint. Segregation holds:
    *  only same-schema or platform-shared tables may join. */
+  /** Ref-join display × secured — the same piece-5 analysis as the
+   *  clone lineage: when the TARGET entity's display template references
+   *  secured columns the join can never SQL-render, so it is dropped from
+   *  the SQL and resolved app-side by the same composition pass. */
+  type SecuredRefDisplay = {
+    column: string;
+    targetEntity: EntityClass;
+    targetSchema: string;
+    targetUidProp: string;
+    template: string;
+    displayAs: string;
+  };
+  const securedRefDisplays: SecuredRefDisplay[] = [];
   const refDisplayJoinsFor = (): JoinExpr[] => {
     const out: JoinExpr[] = [];
     const shared = getSchemaDomain()?.sharedTables;
@@ -881,6 +1058,17 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         (c) => c.propertyKey === "uuid" || c.isUnique,
       )?.propertyKey;
       if (targetUid === undefined) continue;
+      if (displayTemplateKeys(target.display).some((k) => targetMeta.columns[k]?.fieldSecured === true)) {
+        securedRefDisplays.push({
+          column: String(col.propertyKey),
+          targetEntity: target.entity,
+          targetSchema: targetMeta.tableSchema,
+          targetUidProp: String(targetUid),
+          template: target.display,
+          displayAs: `${String(col.propertyKey)}_name`,
+        });
+        continue; // app-side composition owns this display — never SQL
+      }
       const alias = `ref_${String(col.propertyKey)}`;
       out.push({
         left: field(target.entity, targetUid as never),
@@ -910,7 +1098,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
           serviceEntity: ServiceRegistryRefEntity,
         }) as JoinExpr[])
       : []),
-    ...(clonable && selfDisplaySql
+    ...(clonable && selfDisplaySql && !selfDisplaySecured
       ? [{
           left: field(cfg.entity, "uuid" as never),
           right: field(cfg.entity, "cloned_from" as never),
@@ -970,13 +1158,222 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
   const selfRef = `"${meta.tableSchema}"."${meta.tableName}"`;
   function projectRead(): FieldProjector[] {
     const fields = projectAllExceptSurrogateId(cfg.entity) as unknown as FieldProjector[];
+    // FLE read-path (piece 5 ratified): reads DO project secured columns —
+    // the query-builder routes them to the ext join alias automatically, so
+    // rows come back ciphertext-shaped and decryptSecuredRows opens them at
+    // this edge, after the cache boundary. Write projections stay base-only
+    // (projectAllExceptSurrogateId is shared and correct there).
+    for (const c of Object.values(meta.columns)) {
+      // writeMode:"only" wins over the secured re-add: never-read is the
+      // stronger lifecycle — the ext join must never carry it either.
+      if (c.fieldSecured === true && c.writeMode !== "only") {
+        fields.push(Project.field(field(cfg.entity, c.propertyKey as never)) as unknown as FieldProjector);
+      }
+    }
     for (const c of Object.values(meta.calculated)) {
       fields.push({ kind: "expr", expr: c.expr.replaceAll("{self}", selfRef), alias: c.sqlName });
     }
     return fields;
   }
 
-  function buildListFilters(q: EntityListQuery): FilterExpr[] {
+  /** FLE decrypt edge (piece 5 ratified) — the ONE transition point where
+   *  ciphertext becomes plaintext: transparent, role-independent, after the
+   *  cache boundary. Rows without ciphertext pass through at zero cost. */
+  const decryptSecuredRows = async (rows: Array<Record<string, unknown>>): Promise<void> => {
+    if (rows.length === 0) return;
+    const securedPropKeys = Object.values(meta.columns)
+      .filter((c) => c.fieldSecured === true)
+      .map((c) => c.propertyKey);
+    if (securedPropKeys.length === 0) return;
+    const active = repo as import("../repository/repository.js").Repository;
+    const ports = active.fleDecryptPorts?.();
+    const hasCipher = rows.some((r) =>
+      securedPropKeys.some((k) => typeof r[k] === "string" && (r[k] as string).startsWith("enc:v1:")),
+    );
+    if (!hasCipher) return;
+    if (!ports) {
+      throw new Error(
+        `FLE read-path: ${meta.entityClassName} rows carry ciphertext but no custody port is configured — ciphertext must never reach the wire`,
+      );
+    }
+    const { openRowsSecuredInPlace, deserializeSecuredScalarsInPlace } = await import("../crypto/field-read-path.js");
+    await openRowsSecuredInPlace({
+      schema: meta.tableSchema,
+      rows,
+      securedPropKeys,
+      custody: ports.custody,
+      execute: ports.execute,
+    });
+    // Typed-scalar restoration (piece M5.0): non-string secured scalars
+    // seal as JSON write-side; the column type drives deserialization —
+    // text columns never parse.
+    const pgTypeByPropKey: Record<string, string | undefined> = {};
+    for (const c of Object.values(meta.columns)) {
+      if (c.fieldSecured === true) pgTypeByPropKey[c.propertyKey] = c.pgType ?? c.inferredPgType;
+    }
+    deserializeSecuredScalarsInPlace(rows, securedPropKeys, pgTypeByPropKey);
+  };
+
+  /** Decrypt ciphertext secured values of rows belonging to ANY entity in
+   *  this schema — the generalized shape of decryptSecuredRows used by the
+   *  display-name composition pass (clone sources are the same entity,
+   *  ref targets are foreign but schema-segregated by construction). */
+  const decryptEntitySecuredRows = async (entityClass: EntityClass, rows: Array<Record<string, unknown>>): Promise<void> => {
+    if (rows.length === 0) return;
+    const m = getEntityPersistenceMeta(entityClass, meta.tableSchema);
+    const keys = Object.values(m.columns)
+      .filter((c) => c.fieldSecured === true)
+      .map((c) => c.propertyKey);
+    if (keys.length === 0) return;
+    const active = repo as import("../repository/repository.js").Repository;
+    const ports = active.fleDecryptPorts?.();
+    const hasCipher = rows.some((r) =>
+      keys.some((k) => typeof r[k] === "string" && (r[k] as string).startsWith("enc:v1:")),
+    );
+    if (!hasCipher) return;
+    if (!ports) {
+      throw new Error(
+        `FLE read-path: ${m.entityClassName} rows carry ciphertext but no custody port is configured — ciphertext must never reach the wire`,
+      );
+    }
+    const { openRowsSecuredInPlace, deserializeSecuredScalarsInPlace: deserialize } = await import("../crypto/field-read-path.js");
+    await openRowsSecuredInPlace({
+      schema: m.tableSchema,
+      rows,
+      securedPropKeys: keys,
+      custody: ports.custody,
+      execute: ports.execute,
+    });
+    const typeMap: Record<string, string | undefined> = {};
+    for (const c of Object.values(m.columns)) {
+      if (c.fieldSecured === true) typeMap[c.propertyKey] = c.pgType ?? c.inferredPgType;
+    }
+    deserialize(rows, keys, typeMap);
+  };
+
+  /** Display-name composition for templates referencing secured columns
+   *  (piece 5 ratified: "il display passa sempre dal decrypt del ciphertext
+   *  ext — una sola semantica di lettura per tutti i tier"). The SQL joins
+   *  are dropped at construction for these displays — ciphertext can never
+   *  SQL-render — so the referenced rows are batch-fetched here (ONE IN
+   *  query per display surface per page, soft-deleted included like the
+   *  audit-delta-refs precedent), decrypted at the same edge and the
+   *  template materializes in memory. Fallback parity with the SQL
+   *  COALESCE: unresolved references render the raw key. */
+  const resolveSecuredDisplayNames = async (rows: Array<Record<string, unknown>>): Promise<void> => {
+    if (rows.length === 0) return;
+    if (!selfDisplaySecured && securedRefDisplays.length === 0) return;
+    const active = repo as import("../repository/repository.js").Repository;
+
+    const fetchDisplayRows = async (
+      entityClass: EntityClass,
+      uidProp: string,
+      uuids: string[],
+      template: string,
+    ): Promise<Map<string, Record<string, unknown>>> => {
+      const projections = [
+        Project.field(field(entityClass, uidProp as never)),
+        ...displayTemplateKeys(template).map((k) => Project.field(field(entityClass, k as never))),
+      ];
+      const fetched = (await active.findAll(entityClass, projections as never, {
+        filters: [Filter.fieldValue(field(entityClass, uidProp as never), "IN", uuids)],
+        deletedRecords: "INCLUDED",
+      } as never)) as unknown as Array<Record<string, unknown>>;
+      const list = fetched ?? [];
+      await decryptEntitySecuredRows(entityClass, list);
+      return new Map(list.map((r) => [String(r[uidProp]), r]));
+    };
+
+    const applyResolution = async (
+      entityClass: EntityClass,
+      uidProp: string,
+      refColumn: string,
+      displayAs: string,
+      template: string,
+    ): Promise<void> => {
+      const uuids = [...new Set(
+        rows.map((r) => r[refColumn]).filter((v): v is string => typeof v === "string" && v.length > 0),
+      )];
+      if (uuids.length === 0) return;
+      const byUuid = await fetchDisplayRows(entityClass, uidProp, uuids, template);
+      for (const row of rows) {
+        const ref = row[refColumn];
+        if (typeof ref !== "string" || ref.length === 0) continue;
+        const srcRow = byUuid.get(ref);
+        const name = srcRow ? materializeDisplayTemplate(template, srcRow) : undefined;
+        row[displayAs] = name ?? ref;
+      }
+    };
+
+    if (selfDisplaySecured && cfg.display != null) {
+      await applyResolution(cfg.entity, "uuid", "cloned_from", "cloned_from_name", cfg.display);
+    }
+    for (const d of securedRefDisplays) {
+      await applyResolution(d.targetEntity, d.targetUidProp, d.column, d.displayAs, d.template);
+    }
+  };
+
+  /** FLE decrypt edge for the audit read chain — same piece-5 shape as
+   *  decryptSecuredRows, delta-aware: the write-time delta of a secured
+   *  column carries ciphertext and it opens here ONCE, role-independent,
+   *  before the router-level wire guard strips per-viewer. Undecryptable
+   *  values (shredded DEK — erased — or tampered ciphertext) collapse the
+   *  change object to physical absence: ciphertext NEVER travels downstream
+   *  in any circumstance, and one shredded key must never break the whole
+   *  history page. */
+  const decryptAuditSecuredDeltas = async (subject: string, deltas: Array<Record<string, unknown>>): Promise<void> => {
+    const securedPropKeys = Object.values(meta.columns)
+      .filter((c) => c.fieldSecured === true)
+      .map((c) => c.propertyKey);
+    if (securedPropKeys.length === 0 || deltas.length === 0) return;
+    const ENC = "enc:v1:";
+    const carriesCipher = (change: unknown): boolean => {
+      if (typeof change !== "object" || change === null) return false;
+      const obj = change as Record<string, unknown>;
+      return ["new", "old"].some((vk) => typeof obj[vk] === "string" && (obj[vk] as string).startsWith(ENC));
+    };
+    if (!deltas.some((d) => securedPropKeys.some((k) => carriesCipher(d[k])))) return;
+    const active = repo as import("../repository/repository.js").Repository;
+    const ports = active.fleDecryptPorts?.();
+    if (!ports) {
+      throw new Error(
+        `FLE audit read-path: ${meta.entityClassName} deltas carry ciphertext but no custody port is configured — ciphertext must never reach the wire`,
+      );
+    }
+    let dek: Buffer | null = null;
+    try {
+      dek = await ports.custody.resolveDek({ schema: meta.tableSchema, subject, execute: ports.execute });
+    } catch (err) {
+      const { isFleKeyDestroyed } = await import("../crypto/field-key-custody.js");
+      if (!isFleKeyDestroyed(err)) throw err;
+      // shredded key (piece 7 ratified): the FACTS of history survive, the
+      // historical VALUES are unreadable for anyone — same erasure shape
+      // the per-delta catch already uses.
+      dek = null;
+    }
+    const { openFieldValue } = await import("../crypto/field-seal.js");
+    for (const delta of deltas) {
+      for (const key of securedPropKeys) {
+        const change = delta[key];
+        if (!carriesCipher(change)) continue;
+        const obj = change as Record<string, unknown>;
+        try {
+          if (dek === null) {
+            delta[key] = {};
+          } else {
+            for (const vk of ["new", "old"] as const) {
+              const v = obj[vk];
+              if (typeof v === "string" && v.startsWith(ENC)) obj[vk] = openFieldValue(dek, v);
+            }
+          }
+        } catch {
+          delta[key] = {};
+        }
+      }
+    }
+  };
+
+  async function buildListFilters(q: EntityListQuery): Promise<FilterExpr[]> {
     const filters: FilterExpr[] = [];
 
     if (cfg.list.extraFilters) {
@@ -1026,40 +1423,108 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         filters.push(Filter.group([Filter.raw("1", "=", "0")], "AND"));
       } else {
         const looksLikeUuid = UUID_RE.test(raw);
-        const ors = fields
-          .filter((f) => allowed.has(f))
-          .flatMap((f) => {
-            if (f === "uuid") {
-              return looksLikeUuid
-                ? [Filter.fieldValue(field(cfg.entity, "uuid" as never), "=", raw, "OR")]
-                : [Filter.fieldValue(field(cfg.entity, "uuid" as never), "ILIKE", needle, "OR")];
-            }
-            const nameJoin = nameJoins.get(f);
-            if (nameJoin) {
-              // Joined-name search resolves the join's display expression —
-              // the searchable surface — COALESCE'd onto the raw column
-              // value (same fallback as the `*_name` projection; a uuid
-              // column cannot serve ILIKE directly → 42883).
-              return [Filter.expr(
-                { sql: `COALESCE(${nameJoin.sql}, ${selfRef}."${f}"::text)` },
-                "ILIKE",
-                { sql: "? ESCAPE '#'", params: [needle] },
-                "OR",
-              )];
-            }
-            return [Filter.fieldValue(field(cfg.entity, f as never), "ILIKE", needle, "OR")];
-          });
-        if (ors.length) filters.push(Filter.group(ors, "OR"));
+        const ors: FilterExpr[] = [];
+        const securedSearchKeys: string[] = [];
+        for (const f of fields.filter((f) => allowed.has(f))) {
+          if (f === "uuid") {
+            ors.push(
+              looksLikeUuid
+                ? Filter.fieldValue(field(cfg.entity, "uuid" as never), "=", raw, "OR")
+                : Filter.fieldValue(field(cfg.entity, "uuid" as never), "ILIKE", needle, "OR"),
+            );
+            continue;
+          }
+          const nameJoin = nameJoins.get(f);
+          if (nameJoin) {
+            // Joined-name search resolves the join's display expression —
+            // the searchable surface — COALESCE'd onto the raw column
+            // value (same fallback as the `*_name` projection; a uuid
+            // column cannot serve ILIKE directly → 42883).
+            ors.push(Filter.expr(
+              { sql: `COALESCE(${nameJoin.sql}, ${selfRef}."${f}"::text)` },
+              "ILIKE",
+              { sql: "? ESCAPE '#'", params: [needle] },
+              "OR",
+            ));
+            continue;
+          }
+          if (hotSecuredKeys.has(f)) {
+            // RAM query index plane (piece 6): the ciphertext can never be
+            // ILIKE'd in SQL — the secured branches leave the SQL OR-group
+            // and evaluate in RAM; their matches re-enter as ONE uuid-IN
+            // branch inside the same OR, so cross-plane semantics stay a
+            // plain union — exact SQL truth, never an approximation.
+            securedSearchKeys.push(f);
+            continue;
+          }
+          ors.push(Filter.fieldValue(field(cfg.entity, f as never), "ILIKE", needle, "OR"));
+        }
+        if (securedSearchKeys.length > 0) {
+          const index = ensureRamIndex();
+          const union = new Set<string>();
+          for (const key of securedSearchKeys) {
+            for (const u of await index.evaluate(key, "ILIKE", needle)) union.add(u);
+          }
+          if (union.size > 0) {
+            ors.push(Filter.fieldValue(field(cfg.entity, "uuid" as never), "IN", [...union], "OR"));
+          }
+        }
+        if (ors.length) {
+          filters.push(Filter.group(ors, "OR"));
+        } else if (securedSearchKeys.length > 0) {
+          // scope entirely secured + zero matches — the honest empty answer,
+          // never an unfiltered match-all
+          filters.push(Filter.group([Filter.raw("1", "=", "0")], "AND"));
+        }
       }
     }
 
     if (q.filters && q.filters.length > 0) {
-      const translated = translateFilterConditions(cfg.entity, q.filters, {
-        allowedFields: allowedFilterFields,
-        connector: q.connector ?? "AND",
-      });
-      if (translated) filters.push(...translated);
+      const securedConds = q.filters.filter((f) => hotSecuredKeys.has(f.field));
+      const plainConds = q.filters.filter((f) => !hotSecuredKeys.has(f.field));
+      // RAM query index plane: evaluate every secured condition in RAM with
+      // SQL-operator fidelity, combine per the group connector, and inject
+      // the result as ONE synthetic `uuid IN` condition INSIDE the single
+      // translation — connector composition (AND/OR) stays in the one
+      // chokepoint, exact by construction, never a regrouping.
+      let impossibleSecured = false;
+      let syntheticUuidCond: { field: string; op: string; value: unknown } | null = null;
+      if (securedConds.length > 0) {
+        const index = ensureRamIndex();
+        const connector = (q.connector ?? "AND").toUpperCase();
+        const sets: Array<Set<string>> = [];
+        for (const cond of securedConds) {
+          sets.push(await index.evaluate(cond.field, cond.op, wrapSubstringLike(cond.op, cond.value)));
+        }
+        const combined = combineUuidSets(sets, connector);
+        if (combined.size > 0) {
+          syntheticUuidCond = { field: "uuid", op: "IN", value: [...combined] };
+        } else if (connector !== "OR") {
+          impossibleSecured = true; // AND with empty secured intersection — the honest empty answer
+        }
+      }
+      if (impossibleSecured) {
+        filters.push(Filter.group([Filter.raw("1", "=", "0")], "AND"));
+      } else {
+        const conditions = [
+          ...plainConds,
+          ...(syntheticUuidCond ? [syntheticUuidCond] : []),
+        ];
+        if (conditions.length > 0) {
+          const translated = translateFilterConditions(cfg.entity, conditions, {
+            allowedFields: new Set([...allowedFilterFields, "uuid"]),
+            connector: q.connector ?? "AND",
+          });
+          if (translated) filters.push(...translated);
+        }
+      }
     }
+
+    // Ownership enforcement — the forced predicate lands as a STANDALONE
+    // top-level element: it ANDs with the grouped client bundle regardless
+    // of the client connector (a crafted OR can never widen the scope).
+    const ownerActor = ownershipActor("read.all");
+    if (ownerActor !== null) filters.push(ownershipFilter(ownerActor));
 
     return filters;
   }
@@ -1074,7 +1539,9 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     const joins = joinsFor();
     if (aggregates.length === 0 && !hasCalculated) {
       return {
-        fields: projectAllExceptSurrogateId(cfg.entity) as unknown as FieldProjector[],
+        // FLE read-path: the list projection is the READ projection —
+        // secured columns ride the ext join, decrypted at this edge.
+        fields: projectRead(),
         joins,
       };
     }
@@ -1134,6 +1601,22 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     return s as "EXCLUDED" | "INCLUDED" | "ONLY";
   }
 
+  // Boot-warm in background (piece 6.7): hot columns scan in at service
+  // start, never blocking boot — the first secured query never pays the
+  // cold-scan latency. Chunked by construction (event-loop reactive);
+  // a failure leaves the index cold and the lazy first-touch warm is the
+  // identical scan — self-healing, never a boot dependency.
+  if (hotSecuredCols.length > 0) {
+    void (async () => {
+      try {
+        const index = ensureRamIndex();
+        for (const c of hotSecuredCols) await index.warmColumn(c.propertyKey);
+      } catch {
+        // cold index self-heals at first touch — never a boot failure
+      }
+    })();
+  }
+
   return {
     async list(q) {
       const page = coercePositiveInt(q.page, "page", 1);
@@ -1146,11 +1629,56 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
       assertSortableKey(sort_key);
 
       const shape = buildListShape();
+
+      // ── RAM index plane: secured sort keys (piece 6) ─────────────────
+      // SQL can never order ciphertext — when the sort key is a hot secured
+      // column the ordering comes from the index. Execution: the SQL plane
+      // narrows the rows (uuid-IN injections + plaintext predicates +
+      // deleted composition, no pagination), the index orders the survivors,
+      // the page slices in memory. Decrypt stays page-bounded (piece 5).
+      if (hotSecuredKeys.has(sort_key)) {
+        const index = ensureRamIndex();
+        const filters = await buildListFilters(q);
+        const allRows = (await repo.findAll(cfg.entity, shape.fields as never, {
+          filters,
+          deletedRecords: coerceDeletedRecords(q.deleted_records),
+          joins: shape.joins,
+          groupBy: shape.groupBy,
+        } as never)) as unknown as Array<Record<string, unknown>>;
+        const rows = allRows ?? [];
+        const survivors = new Set(rows.map((r) => String(r["uuid"])));
+        const orderedUuids = await index.sortUuids(sort_key, sort_dir as "ASC" | "DESC", survivors);
+        const position = new Map(orderedUuids.map((u, i) => [u, i]));
+        rows.sort((a, b) => {
+          const pa = position.get(String(a["uuid"])) ?? Number.MAX_SAFE_INTEGER;
+          const pb = position.get(String(b["uuid"])) ?? Number.MAX_SAFE_INTEGER;
+          return pa - pb;
+        });
+        const total = rows.length;
+        const start = (page - 1) * page_size;
+        const pageRows = rows.slice(start, start + page_size);
+        if (pageRows.length === 0 && page > 1 && total > 0) {
+          const last_page = Math.ceil(total / page_size);
+          throw new PageOutOfRangeError(
+            `Invalid page ${page} — ${total} record(s) fit ${last_page} page(s)`,
+            { page, last_page, total },
+          );
+        }
+        await decryptSecuredRows(pageRows);
+        await resolveSecuredDisplayNames(pageRows);
+        return {
+          rows: pageRows.map((r) => toDto(r)) as unknown as TEntity[],
+          page,
+          page_size,
+          total: BigInt(total),
+        };
+      }
+
       // Joined-name sort orders on the projected `*_name` display column
       // (the sorted surface the FE shows), not the raw uuid.
       const sortNameJoin = nameJoinsFor(shape.joins).get(sort_key);
       const findOptions = {
-        filters: buildListFilters(q),
+        filters: await buildListFilters(q),
         sorting: [
           sortNameJoin
             ? Sort.byAlias(sortNameJoin.nameAlias, sort_dir)
@@ -1191,6 +1719,8 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         }
       }
 
+      await decryptSecuredRows(result.entities as unknown as Array<Record<string, unknown>>);
+      await resolveSecuredDisplayNames(result.entities as unknown as Array<Record<string, unknown>>);
       return {
         rows: result.entities.map((r) => toDto(r)),
         page,
@@ -1212,11 +1742,15 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     get: (async (uuid: string, options?: EntityGetOptions) => {
+      const getOwner = ownershipActor("read.single");
       const row = await repo.find<TEntity, TEntity>(
         cfg.entity,
         projectRead() as never,
         {
-          filters: [Filter.fieldValue(field(cfg.entity, "uuid" as never), "=", uuid)],
+          filters: [
+            Filter.fieldValue(field(cfg.entity, "uuid" as never), "=", uuid),
+            ...(getOwner !== null ? [ownershipFilter(getOwner)] : []),
+          ],
           joins: options?.displayJoins === false ? undefined : joinsFor(),
           deletedRecords: options?.deletedRecords,
           throwIfNotFound: false,
@@ -1226,6 +1760,8 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         if (options?.throwIfNotFound === false) return null;
         throw new NotFoundError(`The requested ${meta.entityClassName} could not be found`);
       }
+      await decryptSecuredRows([row as unknown as Record<string, unknown>]);
+      await resolveSecuredDisplayNames([row as unknown as Record<string, unknown>]);
       return toDto(row);
     }) as EntityService<TEntity>["get"],
 
@@ -1234,10 +1770,32 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async checkExists(conditions) {
-      const exprs = translateFilterConditions(cfg.entity, conditions, {
-        allowedFields: new Set(
-          Object.values(getEntityPersistenceMeta(cfg.entity).columns).map((c) => c.propertyKey),
-        ),
+      // Secured unique groups probe through the RAM query index — the only
+      // query plane a secured column has (piece 6 ratified; ciphertext is
+      // never SQL-queryable). Probe semantics are conjunctive by contract:
+      // the upstream validator enforces `=` on every group member, so the
+      // per-column uuid sets INTERSECT. The intersection re-enters SQL as
+      // one synthetic `uuid IN` condition — the identical composition the
+      // list planner uses, so mixed groups (secured + plaintext members)
+      // stay exact by construction. Empty intersection means no alive row
+      // can match: the honest false, never a SQL error on ciphertext.
+      const securedConds = conditions.filter((f) => hotSecuredKeys.has(f.field));
+      const plainConds = conditions.filter((f) => !hotSecuredKeys.has(f.field));
+      if (securedConds.length > 0) {
+        const index = ensureRamIndex();
+        const sets: Array<Set<string>> = [];
+        for (const cond of securedConds) {
+          sets.push(await index.evaluate(cond.field, cond.op, wrapSubstringLike(cond.op, cond.value)));
+        }
+        const combined = combineUuidSets(sets, "AND");
+        if (combined.size === 0) return false;
+        plainConds.push({ field: "uuid", op: "IN", value: [...combined] });
+      }
+      const exprs = translateFilterConditions(cfg.entity, plainConds, {
+        allowedFields: new Set([
+          ...Object.values(getEntityPersistenceMeta(cfg.entity).columns).map((c) => c.propertyKey),
+          "uuid",
+        ]),
       });
       if (!exprs) {
         throw new ValidationError(
@@ -1269,6 +1827,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async update(uuid, body, tx) {
+      await assertOwnershipWrite(uuid, "update.single");
       const resolvedActor = actor();
       const prepared = (await cfg.hooks?.beforeUpdate?.(uuid, body, { actor: resolvedActor })) ?? body;
       const row = await (repoFor(tx) as any).update(
@@ -1287,6 +1846,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async delete(uuid, version, reasons) {
+      await assertOwnershipWrite(uuid, "delete.single");
       await evaluateReasonAntiOrphan(repo, cfg.entity, [uuid]);
       const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "delete", reasons);
       const row = await (repo as any).delete(cfg.entity, { uuid, version } as never, {
@@ -1303,6 +1863,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async restore(uuid, version, reasons) {
+      await assertOwnershipWrite(uuid, "restore.single");
       const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "restore", reasons);
       const row = await (repo as any).restore(cfg.entity, { uuid, version } as never, {
         actor: actor(),
@@ -1318,6 +1879,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     },
 
     async purge(uuid, version) {
+      await assertOwnershipWrite(uuid, "delete.single");
       await evaluateReasonAntiOrphan(repo, cfg.entity, [uuid]);
       const row = await (repo as any).hardDelete(cfg.entity, { uuid, version } as never, {
         actor: actor(),
@@ -1362,43 +1924,62 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     async bulkDelete(items, reasons) {
       await evaluateReasonAntiOrphan(repo, cfg.entity, items.map((i) => i.uuid));
       const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "delete", reasons);
-      return (repo as any).deleteMany(cfg.entity, items as never, {
+      const result = await (repo as any).deleteMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
         reasons: finalReasons,
       });
+      // Bulk ops are atomic — a resolved call means EVERY item landed, so
+      // the per-item input identity is an honest afterWrite payload (the
+      // repo returns only {received, affected}, never the rows).
+      for (const item of items) {
+        await fireAfterWrite("delete", { ...item } as unknown as TEntity);
+      }
+      return result;
     },
 
     async bulkRestore(items, reasons) {
       const finalReasons = await evaluateReasonMandates(repo, cfg.entity, "restore", reasons);
-      return (repo as any).restoreMany(cfg.entity, items as never, {
+      const result = await (repo as any).restoreMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
         reasons: finalReasons,
       });
+      for (const item of items) {
+        await fireAfterWrite("restore", { ...item } as unknown as TEntity);
+      }
+      return result;
     },
 
     async bulkUpdate(items) {
-      return (repo as any).updateMany(cfg.entity, items as never, {
+      const result = await (repo as any).updateMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
       });
+      for (const item of items) {
+        await fireAfterWrite("update", { ...item } as unknown as TEntity);
+      }
+      return result;
     },
 
     async bulkPurge(items) {
       await evaluateReasonAntiOrphan(repo, cfg.entity, items.map((i) => i.uuid));
-      return (repo as any).hardDeleteMany(cfg.entity, items as never, {
+      const result = await (repo as any).hardDeleteMany(cfg.entity, items as never, {
         actor: actor(),
         audit: resolveAuditPort(repo),
         ...eventOpts(actor()),
         matchBy: "uuid" as never,
       });
+      for (const item of items) {
+        await fireAfterWrite("purge", { ...item } as unknown as TEntity);
+      }
+      return result;
     },
 
     transaction(fn, options) {
@@ -1431,6 +2012,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         cfg.entity,
         r.data.map((row) => row.delta),
       );
+      await decryptAuditSecuredDeltas(uuid, enrichedDeltas);
       return {
         ...r,
         data: r.data.map((row, i) => ({
@@ -1471,7 +2053,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         cfg.entity,
         shape.fields as never,
         {
-          filters: buildListFilters(q),
+          filters: await buildListFilters(q),
           sorting: [Sort.by(field(cfg.entity, sort_key as never), sort_dir)],
           deletedRecords: coerceDeletedRecords(q.deleted_records),
           joins: shape.joins,
@@ -1480,6 +2062,9 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         } as never,
       );
       for await (const row of iterable as AsyncIterable<TEntity>) {
+        // piece 5 decrypt edge — same contract as get/list: ciphertext never
+        // leaves the owner service, exports carry plaintext for granted users.
+        await decryptSecuredRows([row as unknown as Record<string, unknown>]);
         yield toDto(row);
       }
     },
