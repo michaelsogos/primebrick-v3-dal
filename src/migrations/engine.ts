@@ -17,6 +17,7 @@
  */
 
 import type { Pool, PoolClient } from "pg";
+import { dirnamePath as dirnameOf } from "../path/path-lite.js";
 
 import type { LoggerPort } from "../types/types.js";
 import { normalizePatchEol, patchNameFromFilename, sha256Hex } from "../schema-diff/patch-naming.js";
@@ -288,13 +289,6 @@ async function listPatchFiles(dir: string): Promise<string[]> {
     throw e;
   }
   return out.sort();
-}
-
-function dirnameOf(p: string): string {
-  const t = p.replace(/[\/]+$/, "");
-  const i = Math.max(t.lastIndexOf("/"), t.lastIndexOf("\\"));
-  if (i < 0) return ".";
-  return t.slice(0, i);
 }
 
 async function readMode(client: PoolClient, schema: string): Promise<string | undefined> {

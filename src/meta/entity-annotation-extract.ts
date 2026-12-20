@@ -18,7 +18,7 @@
  * `typescript` is loaded lazily — consumers that never run the schema
  * pipeline never pay for it.
  */
-import path from "node:path";
+import { resolvePath, dirnamePath } from "../path/path-lite.js";
 import type * as ts from "typescript";
 
 /** Per-property type facts extracted from source. */
@@ -95,8 +95,8 @@ export function lookupEntityAnnotation(
  */
 export async function extractEntityAnnotations(entryFile: string): Promise<EntityAnnotationMap> {
   const ts = await import("typescript");
-  const abs = path.resolve(entryFile);
-  const configPath = ts.findConfigFile(path.dirname(abs), ts.sys.fileExists, "tsconfig.json");
+  const abs = resolvePath(entryFile);
+  const configPath = ts.findConfigFile(dirnamePath(abs), ts.sys.fileExists, "tsconfig.json");
   let compilerOptions: import("typescript").CompilerOptions = {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.NodeNext,
@@ -108,7 +108,7 @@ export async function extractEntityAnnotations(entryFile: string): Promise<Entit
   if (configPath) {
     const cfg = ts.readConfigFile(configPath, ts.sys.readFile);
     if (!cfg.error) {
-      const parsed = ts.parseJsonConfigFileContent(cfg.config, ts.sys, path.dirname(configPath));
+      const parsed = ts.parseJsonConfigFileContent(cfg.config, ts.sys, dirnamePath(configPath));
       compilerOptions = { ...parsed.options, noEmit: true };
     }
   }

@@ -26,10 +26,7 @@
  * NEVER ships in env vars — mode is read from <schema>.config_entries.
  */
 
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
-import { join, resolve, dirname } from "node:path";
-import { pathToFileURL } from "node:url";
-import { generateKeyPairSync, createPublicKey } from "node:crypto";
+import { joinPath as join, resolvePath as resolve } from "../path/path-lite.js";
 import { Pool } from "pg";
 import {
   buildDatabaseSnapshot,
@@ -126,6 +123,27 @@ function printEntityTypeWarnings(registry: readonly EntityClass[], annotations: 
   }
 }
 
+/** Directory existence — Bun.file().exists() is file-only (probed); a failed
+ *  Glob scan with "file not found" is the non-existence signal, everything
+ *  else rethrows (permissions errors must never be swallowed). */
+async function dirExists(dir: string): Promise<boolean> {
+  try {
+    for await (const _ of new Bun.Glob("*").scan({ cwd: dir, onlyFiles: false })) return true;
+    return true;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg.includes("not found") || msg.includes("ENOENT")) return false;
+    throw e;
+  }
+}
+
+/** Sorted .sql filenames in a patches dir — the readdirSync contract. */
+async function listSqlFiles(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  for await (const f of new Bun.Glob("*.sql").scan({ cwd: dir })) out.push(f);
+  return out.sort();
+}
+
 // ─── arg parsing (deliberately dependency-free) ─────────────────────────────
 
 function parseArgs(argv: string[]): { cmd: string | undefined; flags: Record<string, string> } {
@@ -166,9 +184,9 @@ const consoleLogger = {
 
 async function loadRegistry(modulePath: string): Promise<readonly EntityClass[]> {
   const abs = resolve(modulePath);
-  // pathToFileURL is required under Node/tsx on Windows — a bare `D:\…` path
-  // is not a valid ESM specifier. Bun accepts it too, so this stays portable.
-  const mod = (await import(pathToFileURL(abs).href)) as Record<string, unknown>;
+  // file: URL required for ESM dynamic import — a bare absolute path is not a
+  // valid specifier. Bun.pathToFileURL is the native conversion.
+  const mod = (await import(Bun.pathToFileURL(abs).href)) as Record<string, unknown>;
   const reg = (mod.ENTITY_REGISTRY ?? mod.default ?? mod.registry) as
     | readonly EntityClass[]
     | undefined;
@@ -190,7 +208,6 @@ async function cmdCompare(flags: Record<string, string>): Promise<void> {
   const url = need(flags, "url");
   const outDir = resolve(flags["out"] ?? "db-meta");
   const patchesDir = join(outDir, "patches");
-  mkdirSync(patchesDir, { recursive: true });
 
   const entitySnap = buildEntitySnapshot(registry, { annotations });
   printEntityTypeWarnings(registry, annotations);
@@ -204,9 +221,9 @@ async function cmdCompare(flags: Record<string, string>): Promise<void> {
     const diff = compareSnapshots(entitySnap, dbSnap);
     const sql = buildSqlPatchFromMetaDiff(entitySnap, diff);
 
-    writeFileSync(join(outDir, "snapshot-entities.json"), JSON.stringify(entitySnap, null, 2));
-    writeFileSync(join(outDir, "snapshot-database.json"), JSON.stringify(dbSnap, null, 2));
-    writeFileSync(join(outDir, "diff-entities-vs-database.json"), JSON.stringify(diff, null, 2));
+    await Bun.write(join(outDir, "snapshot-entities.json"), JSON.stringify(entitySnap, null, 2));
+    await Bun.write(join(outDir, "snapshot-database.json"), JSON.stringify(dbSnap, null, 2));
+    await Bun.write(join(outDir, "diff-entities-vs-database.json"), JSON.stringify(diff, null, 2));
 
     const noop =
       diff.onlyInEntityTables.length === 0 &&
@@ -226,7 +243,7 @@ async function cmdCompare(flags: Record<string, string>): Promise<void> {
     if (!noop) {
       const filename = buildPatchFilename(diff);
       const patchName = patchNameFromFilename(filename);
-      writeFileSync(join(patchesDir, filename), sql);
+      await Bun.write(join(patchesDir, filename), sql);
       console.log(`patch written: ${join(patchesDir, filename)}`);
 
       // Refresh the (unsigned) manifest entries — `primebrick-db sign` seals it.
@@ -241,9 +258,7 @@ async function cmdCompare(flags: Record<string, string>): Promise<void> {
       };
       // drop entries for patch files that no longer exist
       const onDisk = new Set(
-        readdirSync(patchesDir)
-          .filter((f) => f.endsWith(".sql"))
-          .map(patchNameFromFilename),
+        (await listSqlFiles(patchesDir)).map(patchNameFromFilename),
       );
       for (const k of Object.keys(patches)) if (!onDisk.has(k)) delete patches[k];
       await writeManifest(manifestPath, { ...unsigned, signature: "" } as PatchManifest);
@@ -299,13 +314,13 @@ async function cmdCheck(flags: Record<string, string>): Promise<void> {
   // committed patch" exits non-zero. `--url` keeps the live-DB drift check.
   if (snapshotPath) {
     const abs = resolve(snapshotPath);
-    if (!existsSync(abs)) {
+    if (!(await Bun.file(abs).exists())) {
       console.error(
         `snapshot-check: ${abs} missing — run \`primebrick-db compare --registry … --url … --out db-meta\` once to seed it`,
       );
       process.exit(1);
     }
-    const committed = JSON.parse(readFileSync(abs, "utf8")) as SchemaSnapshot;
+    const committed = JSON.parse(await Bun.file(abs).text()) as SchemaSnapshot;
     const entitySnap = buildEntitySnapshot(registry, { annotations });
     const diff = compareSnapshots(entitySnap, committed);
     // Live-DB drift tolerates DB-only objects; the committed snapshot must not —
@@ -358,7 +373,7 @@ async function cmdSign(flags: Record<string, string>): Promise<void> {
   const dbMetaDir = resolve(need(flags, "db-meta"));
   const keyId = need(flags, "key-id");
   let keyB64 = need(flags, "key");
-  if (keyB64.startsWith("@")) keyB64 = readFileSync(resolve(keyB64.slice(1)), "utf8").trim();
+  if (keyB64.startsWith("@")) keyB64 = (await Bun.file(resolve(keyB64.slice(1))).text()).trim();
 
   const { manifestPath } = manifestPaths(dbMetaDir);
   const existing = await loadManifest(manifestPath);
@@ -366,9 +381,9 @@ async function cmdSign(flags: Record<string, string>): Promise<void> {
     // Build fresh manifest from the patches on disk.
     const patchesDir = join(dbMetaDir, "patches");
     const patches: Record<string, string> = {};
-    if (existsSync(patchesDir)) {
-      for (const f of readdirSync(patchesDir).filter((f) => f.endsWith(".sql")).sort()) {
-        patches[patchNameFromFilename(f)] = sha256Hex(normalizePatchEol(readFileSync(join(patchesDir, f), "utf8")));
+    if (await dirExists(patchesDir)) {
+      for (const f of await listSqlFiles(patchesDir)) {
+        patches[patchNameFromFilename(f)] = sha256Hex(normalizePatchEol(await Bun.file(join(patchesDir, f)).text()));
       }
     }
     const manifest = await signManifest(
@@ -385,8 +400,8 @@ async function cmdSign(flags: Record<string, string>): Promise<void> {
   // manifest verifies identically on LF and CRLF checkouts.
   const patchesDir = join(dbMetaDir, "patches");
   const patches: Record<string, string> = {};
-  for (const f of readdirSync(patchesDir).filter((f) => f.endsWith(".sql")).sort()) {
-    patches[patchNameFromFilename(f)] = sha256Hex(normalizePatchEol(readFileSync(join(patchesDir, f), "utf8")));
+  for (const f of await listSqlFiles(patchesDir)) {
+    patches[patchNameFromFilename(f)] = sha256Hex(normalizePatchEol(await Bun.file(join(patchesDir, f)).text()));
   }
   const manifest = await signManifest(
     { version: 1, key_id: keyId, issued_at: new Date().toISOString(), patches },
@@ -399,9 +414,9 @@ async function cmdSign(flags: Record<string, string>): Promise<void> {
 async function cmdKeygen(flags: Record<string, string>): Promise<void> {
   const keyId = need(flags, "key-id");
   const trust = (flags["trust"] ?? "dev") as "release" | "dev";
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const privB64 = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
-  const pubB64 = publicKey.export({ format: "der", type: "spki" }).toString("base64");
+  const kp = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const privB64 = Buffer.from(await crypto.subtle.exportKey("pkcs8", kp.privateKey)).toString("base64");
+  const pubB64 = Buffer.from(await crypto.subtle.exportKey("spki", kp.publicKey)).toString("base64");
 
   console.log(`key_id:      ${keyId}`);
   console.log(`trust:       ${trust}`);
@@ -412,11 +427,12 @@ async function cmdKeygen(flags: Record<string, string>): Promise<void> {
   const out = flags["out"];
   if (out) {
     const keysPath = join(resolve(out), KEYS_FILENAME);
-    const ring = existsSync(keysPath)
-      ? (JSON.parse(readFileSync(keysPath, "utf8")) as TrustedKey[])
+    const keysFile = Bun.file(keysPath);
+    const ring = (await keysFile.exists())
+      ? (JSON.parse(await keysFile.text()) as TrustedKey[])
       : [];
     ring.push({ key_id: keyId, algo: "ed25519", public_key: pubB64, trust });
-    writeFileSync(keysPath, JSON.stringify(ring, null, 2) + "\n");
+    await Bun.write(keysPath, JSON.stringify(ring, null, 2) + "\n");
     console.log(`public key appended to ${keysPath}`);
   }
 }
