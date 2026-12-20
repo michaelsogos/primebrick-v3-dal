@@ -16,8 +16,6 @@
  * - provenance: only manifest-listed files whose sha matches are eligible.
  */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import type { Pool, PoolClient } from "pg";
 
 import type { LoggerPort } from "../types/types.js";
@@ -281,9 +279,22 @@ async function assertSeedAuditTrail(client: PoolClient, f: PatchFile): Promise<v
   }
 }
 
-function listPatchFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+async function listPatchFiles(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  try {
+    for await (const name of new Bun.Glob("*.sql").scan({ cwd: dir })) out.push(name);
+  } catch (e) {
+    if ((e as { code?: string }).code === "ENOENT") return [];
+    throw e;
+  }
+  return out.sort();
+}
+
+function dirnameOf(p: string): string {
+  const t = p.replace(/[\/]+$/, "");
+  const i = Math.max(t.lastIndexOf("/"), t.lastIndexOf("\\"));
+  if (i < 0) return ".";
+  return t.slice(0, i);
 }
 
 async function readMode(client: PoolClient, schema: string): Promise<string | undefined> {
@@ -332,7 +343,7 @@ export async function runMigrations(opts: MigrationEngineOptions): Promise<Migra
     securityEvents: [],
   };
 
-  const filenames = listPatchFiles(opts.patchesDir);
+  const filenames = await listPatchFiles(opts.patchesDir);
   const client = await opts.pool.connect();
   // ── advisory lock — FIRST, before ANY statement ────────────────────────
   // The registry bootstrap runs `CREATE SCHEMA/TABLE/INDEX IF NOT EXISTS`
@@ -398,9 +409,9 @@ export async function runMigrations(opts: MigrationEngineOptions): Promise<Migra
     }
 
     // ── manifest provenance gate ─────────────────────────────────────────
-    const dbMetaDir = opts.dbMetaDir ?? dirname(opts.patchesDir);
+    const dbMetaDir = opts.dbMetaDir ?? dirnameOf(opts.patchesDir);
     const { manifestPath, keysPath } = manifestPaths(dbMetaDir);
-    const manifest = loadManifest(manifestPath);
+    const manifest = await loadManifest(manifestPath);
     let signingKey: TrustedKey | undefined;
     if (!manifest) {
       result.securityEvents.push("manifest_missing");
@@ -409,7 +420,7 @@ export async function runMigrations(opts: MigrationEngineOptions): Promise<Migra
       );
     }
     try {
-      signingKey = verifyManifest(manifest, loadKeyring(keysPath), opts.allowedTrust ?? ["release"]);
+      signingKey = await verifyManifest(manifest, await loadKeyring(keysPath), opts.allowedTrust ?? ["release"]);
     } catch (e) {
       result.securityEvents.push(e instanceof ManifestError ? e.code : "manifest_error");
       throw e;
@@ -417,7 +428,7 @@ export async function runMigrations(opts: MigrationEngineOptions): Promise<Migra
 
     const files: PatchFile[] = [];
     for (const filename of filenames) {
-      const raw = readFileSync(join(opts.patchesDir, filename), "utf8");
+      const raw = await Bun.file(`${opts.patchesDir}/${filename}`).text();
       const patchName = patchNameFromFilename(filename);
       const sha = sha256Hex(normalizePatchEol(raw));
       const shaRaw = sha256Hex(raw);

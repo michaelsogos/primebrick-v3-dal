@@ -231,7 +231,7 @@ async function cmdCompare(flags: Record<string, string>): Promise<void> {
 
       // Refresh the (unsigned) manifest entries — `primebrick-db sign` seals it.
       const { manifestPath } = manifestPaths(outDir);
-      const existing = loadManifest(manifestPath);
+      const existing = await loadManifest(manifestPath);
       const patches = { ...(existing?.patches ?? {}), [patchName]: sha256Hex(normalizePatchEol(sql)) };
       const unsigned: Omit<PatchManifest, "signature"> = {
         version: 1,
@@ -246,7 +246,7 @@ async function cmdCompare(flags: Record<string, string>): Promise<void> {
           .map(patchNameFromFilename),
       );
       for (const k of Object.keys(patches)) if (!onDisk.has(k)) delete patches[k];
-      writeManifest(manifestPath, { ...unsigned, signature: "" } as PatchManifest);
+      await writeManifest(manifestPath, { ...unsigned, signature: "" } as PatchManifest);
       console.warn(`MANIFEST.json refreshed (UNSIGNED) — run \`primebrick-db sign\` to seal it`);
     } else {
       console.log("no drift — no patch written");
@@ -361,7 +361,7 @@ async function cmdSign(flags: Record<string, string>): Promise<void> {
   if (keyB64.startsWith("@")) keyB64 = readFileSync(resolve(keyB64.slice(1)), "utf8").trim();
 
   const { manifestPath } = manifestPaths(dbMetaDir);
-  const existing = loadManifest(manifestPath);
+  const existing = await loadManifest(manifestPath);
   if (!existing) {
     // Build fresh manifest from the patches on disk.
     const patchesDir = join(dbMetaDir, "patches");
@@ -371,11 +371,11 @@ async function cmdSign(flags: Record<string, string>): Promise<void> {
         patches[patchNameFromFilename(f)] = sha256Hex(normalizePatchEol(readFileSync(join(patchesDir, f), "utf8")));
       }
     }
-    const manifest = signManifest(
+    const manifest = await signManifest(
       { version: 1, key_id: keyId, issued_at: new Date().toISOString(), patches },
       keyB64,
     );
-    writeManifest(manifestPath, manifest);
+    await writeManifest(manifestPath, manifest);
     console.log(`signed new MANIFEST.json with key '${keyId}' (${Object.keys(patches).length} patches)`);
     return;
   }
@@ -388,11 +388,11 @@ async function cmdSign(flags: Record<string, string>): Promise<void> {
   for (const f of readdirSync(patchesDir).filter((f) => f.endsWith(".sql")).sort()) {
     patches[patchNameFromFilename(f)] = sha256Hex(normalizePatchEol(readFileSync(join(patchesDir, f), "utf8")));
   }
-  const manifest = signManifest(
+  const manifest = await signManifest(
     { version: 1, key_id: keyId, issued_at: new Date().toISOString(), patches },
     keyB64,
   );
-  writeManifest(manifestPath, manifest);
+  await writeManifest(manifestPath, manifest);
   console.log(`re-signed MANIFEST.json with key '${keyId}' (${Object.keys(patches).length} patches)`);
 }
 
