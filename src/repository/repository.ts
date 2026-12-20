@@ -1,5 +1,4 @@
 import type { Pool, PoolClient } from "pg";
-import { randomUUID } from "node:crypto";
 
 import type { EntityClass } from "../meta/entity-meta.js";
 import type { EntityPersistenceMeta } from "../meta/entity-decorators.js";
@@ -4777,7 +4776,7 @@ SELECT * FROM w`;
       //    FROM THE REAL TABLE (`AS SELECT … WHERE false`) — the runtime meta
       //    does not resolve annotation types, and re-deriving pg types here
       //    would silently degrade to `text` (uuid = text join errors).
-      const tmpName = `tmp_add_${meta.tableName}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      const tmpName = `tmp_add_${meta.tableName}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
       const tmpColsSql = allKeys.map((k) => quoteIdent(getColumnName(entity, k))).join(", ");
       await client.query(
         `CREATE TEMP TABLE ${quoteIdent(tmpName)} ON COMMIT DROP AS ` +
@@ -5016,7 +5015,7 @@ WHERE agg.n > 0`;
 //     const { client, deadline } = await this.bulkBegin(options);
 //     try {
 //       // 1. Temp table mirroring the insert columns
-//       const tmpName = `tmp_upsert_${meta.tableName}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+//       const tmpName = `tmp_upsert_${meta.tableName}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
 //       const tmpColDefs = allKeys
 //         .map((k) => {
 //           const colMeta = Object.values(meta.columns).find((c) => c.propertyKey === k);
@@ -5147,7 +5146,7 @@ WHERE agg.n > 0`;
     const { client, deadline, owned } = await this.bulkBegin(options as BulkOptions);
     try {
       // 1. Temp table: row_ix + all identity columns (+ expected_version)
-      const tmpName = `tmp_delete_${meta.tableName}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      const tmpName = `tmp_delete_${meta.tableName}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
       // Temp table types derive FROM THE REAL TABLE — runtime meta has no
       // annotation types (AS SELECT … WHERE false inherits them verbatim).
       const tmpSelCols = [
@@ -5222,7 +5221,7 @@ WHERE agg.n > 0`;
       let tmpOldName: string | null = null;
       const auditEnabled = !!(auditable && actor !== undefined && (options as AuditableWriteOptions).audit);
       if (auditEnabled) {
-        tmpOldName = `tmp_old_${meta.tableName}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+        tmpOldName = `tmp_old_${meta.tableName}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
         await client.query(
           `CREATE TEMP TABLE ${quoteIdent(tmpOldName)} ON COMMIT DROP AS ` +
           `SELECT t.* FROM ${table} t ` +
@@ -5350,7 +5349,7 @@ WHERE agg.n > 0`;
 
     const { client, deadline, owned } = await this.bulkBegin(options as BulkOptions);
     try {
-      const tmpName = `tmp_hdel_${meta.tableName}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      const tmpName = `tmp_hdel_${meta.tableName}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
       // Temp table types derive FROM THE REAL TABLE — runtime meta has no
       // annotation types (AS SELECT … WHERE false inherits them verbatim).
       const tmpSelCols = [
@@ -5395,7 +5394,7 @@ WHERE agg.n > 0`;
       let tmpOldName: string | null = null;
       const auditEnabled = !!(auditable && actor !== undefined && (options as AuditableWriteOptions).audit);
       if (auditEnabled) {
-        tmpOldName = `tmp_old_${meta.tableName}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+        tmpOldName = `tmp_old_${meta.tableName}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
         await client.query(
           `CREATE TEMP TABLE ${quoteIdent(tmpOldName)} ON COMMIT DROP AS ` +
           `SELECT t.* FROM ${table} t ` +
@@ -5502,7 +5501,7 @@ WHERE agg.n > 0`;
 
     const { client, deadline, owned } = await this.bulkBegin(options);
     try {
-      const tmpName = `tmp_restore_${meta.tableName}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      const tmpName = `tmp_restore_${meta.tableName}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
       // Temp table types derive FROM THE REAL TABLE — runtime meta has no
       // annotation types (AS SELECT … WHERE false inherits them verbatim).
       const tmpSelCols = [
@@ -5570,7 +5569,7 @@ WHERE agg.n > 0`;
       let tmpOldName: string | null = null;
       const auditEnabled = !!(auditable && actor !== undefined && (options as AuditableWriteOptions).audit);
       if (auditEnabled) {
-        tmpOldName = `tmp_old_${meta.tableName}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+        tmpOldName = `tmp_old_${meta.tableName}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
         await client.query(
           `CREATE TEMP TABLE ${quoteIdent(tmpOldName)} ON COMMIT DROP AS ` +
           `SELECT t.* FROM ${table} t ` +
@@ -5820,7 +5819,7 @@ WHERE agg.n > 0`;
       }
       if (versionGuard.guard) tmpSelCols.push("NULL::integer AS expected_version");
 
-      const tmpName = `tmp_update_${meta.tableName}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+      const tmpName = `tmp_update_${meta.tableName}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
       await client.query(
         `CREATE TEMP TABLE ${quoteIdent(tmpName)} ON COMMIT DROP AS ` +
           `SELECT ${tmpSelCols.join(", ")} FROM ${table} WHERE false`,
@@ -5914,7 +5913,7 @@ WHERE agg.n > 0`;
       if (auditEnabled) {
         // Create a temp table snapshot of the rows that will be updated.
         // INNER JOIN with the update temp table for efficient matching.
-        tmpOldName = `tmp_old_${meta.tableName}_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+        tmpOldName = `tmp_old_${meta.tableName}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
         await client.query(
           `CREATE TEMP TABLE ${quoteIdent(tmpOldName)} ON COMMIT DROP AS ` +
           `SELECT t.* FROM ${table} t ` +

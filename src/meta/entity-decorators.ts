@@ -1,7 +1,5 @@
 import "reflect-metadata";
 
-import { createHash } from "node:crypto";
-
 import type { DictFacet, RelationFacet, SequenceDecl } from "@primebrick/core";
 import { parseSequencePattern } from "@primebrick/core";
 
@@ -910,7 +908,7 @@ export type { SequenceDecl };
  *  idempotent without a second functional key. The sequence `name`
  *  stays display-only. */
 export function sequenceBoundUuid(seed: string): string {
-  const h = createHash("sha256").update(`primebrick.sequence|${seed}`, "utf8").digest("hex");
+  const h = new Bun.CryptoHasher("sha256").update(`primebrick.sequence|${seed}`, "utf8").digest("hex");
   return (
     `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-` +
     `${((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`
