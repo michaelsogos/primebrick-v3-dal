@@ -27,7 +27,7 @@ export interface FieldKeyCustodyPort {
     schema: string;
     subject: string;
     execute: (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }>;
-  }): Promise<Buffer>;
+  }): Promise<Uint8Array>;
 }
 
 /** The subject's DEK was destroyed (crypto-shredding — piece 9): every
