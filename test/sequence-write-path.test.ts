@@ -74,6 +74,20 @@ describe("Repository — seq-bound write resolution", () => {
     await seedSequence(SEQ_NAME);
   });
 
+  it("tz-less declaration: the self-provisioned catalog row carries the UTC default — production-shape contract", async () => {
+    // SeqTestEntity declares NO tz — contract-legal, the default is UTC.
+    // The catalog column is NOT NULL in production: the materialized row
+    // must carry the computed default, never an explicit null. The test
+    // schema is production-faithful (NOT NULL DEFAULT 'UTC') precisely so
+    // this contract is enforced here, not discovered by the first brick.
+    await getTestPool().query(`DELETE FROM sequences`); // wipe the beforeEach seed
+    const row = await repo.add(SeqTestEntity, { label: "tz-less" }, { actor: ACTOR });
+    expect(row.code).toBe("TST-00001");
+    const rows = await seqRows();
+    expect(rows.length).toBe(1);
+    expect(rows[0]!.tz).toBe("UTC");
+  });
+
   it("empty registry: omission self-provisions the declared default row", async () => {
     await getTestPool().query(`DELETE FROM sequences`); // wipe the beforeEach seed
     const row = await repo.add(SeqTestEntity, { label: "a" }, { actor: ACTOR });
