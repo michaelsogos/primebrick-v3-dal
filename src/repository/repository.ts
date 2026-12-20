@@ -1802,7 +1802,7 @@ export class Repository {
                clock_timestamp(),$17,clock_timestamp(),$17,1)
        ON CONFLICT ("uuid") DO NOTHING`,
       [
-        uuid, name, decl.pattern, decl.step, decl.start, decl.tz ?? null,
+        uuid, name, decl.pattern, decl.step, decl.start, tz,
         decl.sez ?? null, decl.sez2 ?? null, decl.sez3 ?? null,
         binding_key, decl.revive_every ?? null, decl.revive_grace ?? null,
         decl.revive_slot ?? null, expire_at, switch_at, now, actor,

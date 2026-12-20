@@ -284,7 +284,7 @@ export async function setupTestSchema(): Promise<void> {
       pattern         text NOT NULL,
       step            bigint NOT NULL,
       start           bigint NOT NULL,
-      tz              varchar(100),
+      tz              varchar(100) NOT NULL DEFAULT 'UTC',
       description_key varchar(200),
       sez             varchar(200),
       sez2            varchar(200),
@@ -323,6 +323,14 @@ export async function setupTestSchema(): Promise<void> {
     ALTER TABLE sequences
       ALTER COLUMN revive_every TYPE varchar(40),
       ALTER COLUMN revive_grace TYPE varchar(40);
+    -- production-fidelity reconciliation: the catalog tz is NOT NULL with
+    -- UTC default in production (patch 20261124144443) — the test schema
+    -- historically carried it nullable, which MASKED the materialize-path
+    -- explicit-null bug (a tz-less declaration crashed only in production).
+    -- Reconcile stale dev schemas idempotently; fresh schemas are born right.
+    UPDATE sequences SET tz = 'UTC' WHERE tz IS NULL;
+    ALTER TABLE sequences ALTER COLUMN tz SET DEFAULT 'UTC';
+    ALTER TABLE sequences ALTER COLUMN tz SET NOT NULL;
     -- revive columns on already-provisioned test schemas
     ALTER TABLE sequences
       ADD COLUMN IF NOT EXISTS sez          varchar(200),
