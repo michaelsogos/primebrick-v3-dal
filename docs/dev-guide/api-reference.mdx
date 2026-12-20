@@ -3781,11 +3781,11 @@ conventions — the AI route census (derived from the consolidated
 
 Page archetype vocabulary — what the route renders, regardless of delivery.
 
-**Type:** `"list" \| "detail" \| "create" \| "page" \| "dict"`
+**Type:** `"list" \| "detail" \| "create" \| "page" \| "dict" \| "explorer"`
 
 ### `PageRouteProps`
 
-`page_props` — free-form per-route metadata with a typed `form` axis.
+`page_props` — free-form per-route metadata with typed axes.
 
 ### `PaginatedEntity`
 
@@ -6755,7 +6755,7 @@ Authentication failure ALWAYS throws FieldIntegrityViolationError.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| dek | `Buffer` |  |
+| dek | `Uint8Array` |  |
 | value | `string` |  |
 
 ### `orderedColumns(columns): MetaColumn[]`
@@ -7573,7 +7573,7 @@ Synchronous single path (piece 6.5) — never a promise, never a microtask.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| dek | `Buffer` |  |
+| dek | `Uint8Array` |  |
 | subject | `string` |  |
 | plaintext | `string` |  |
 

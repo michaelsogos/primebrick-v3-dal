@@ -177,7 +177,7 @@ export async function readExtRow(input: {
 /** Open a ciphertext map back to plaintext — clone-source decoding. Null
  *  stays null (clear-value); ciphertext opens under the source DEK. */
 export function openSealedValues(
-  dek: Buffer,
+  dek: Uint8Array,
   bySqlName: Record<string, string | null>,
 ): Record<string, string | null> {
   const out: Record<string, string | null> = {};

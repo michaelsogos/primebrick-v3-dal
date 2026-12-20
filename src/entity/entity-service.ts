@@ -1340,7 +1340,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
         `FLE audit read-path: ${meta.entityClassName} deltas carry ciphertext but no custody port is configured — ciphertext must never reach the wire`,
       );
     }
-    let dek: Buffer | null = null;
+    let dek: Uint8Array | null = null;
     try {
       dek = await ports.custody.resolveDek({ schema: meta.tableSchema, subject, execute: ports.execute });
     } catch (err) {

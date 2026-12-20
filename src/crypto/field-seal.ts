@@ -41,7 +41,7 @@ export class FieldIntegrityViolationError extends Error {
   }
 }
 
-const checkDek = (dek: Buffer) => {
+const checkDek = (dek: Uint8Array) => {
   if (dek.length !== DEK_BYTES) throw new FieldCiphertextFormatError("DEK must be 32 bytes");
 };
 
@@ -56,7 +56,7 @@ const checkSubject = (subject: string) => {
  * per seal — the same plaintext+key never yields the same ciphertext twice.
  * Synchronous single path (piece 6.5) — never a promise, never a microtask.
  */
-export function sealFieldValue(dek: Buffer, subject: string, plaintext: string): string {
+export function sealFieldValue(dek: Uint8Array, subject: string, plaintext: string): string {
   checkDek(dek);
   checkSubject(subject);
   const iv = randomBytes(IV_BYTES);
@@ -73,7 +73,7 @@ export function sealFieldValue(dek: Buffer, subject: string, plaintext: string):
  * into the GCM AAD — a transplanted or tampered subject self-defeats.
  * Authentication failure ALWAYS throws FieldIntegrityViolationError.
  */
-export function openFieldValue(dek: Buffer, value: string): string {
+export function openFieldValue(dek: Uint8Array, value: string): string {
   checkDek(dek);
   const parsed = parseFieldCiphertext(value);
   const raw = Buffer.from(parsed.payload, "base64url");

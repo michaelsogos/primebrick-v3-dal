@@ -48,7 +48,7 @@ export async function openRowsSecuredInPlace(input: OpenRowsInput): Promise<void
     }
     const subject = row["uuid"];
     if (typeof subject !== "string" || subject.length === 0) continue;
-    let dek: Buffer;
+    let dek: Uint8Array;
     try {
       dek = await custody.resolveDek({ schema, subject, execute });
     } catch (err) {
