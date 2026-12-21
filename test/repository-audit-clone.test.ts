@@ -474,26 +474,28 @@ describe("Repository — buildAuditTrailJoins", () => {
       '"public"."dal_test_simple_audit"',
     );
 
-    expect(joins).toHaveLength(2);
+    // W-PLATFIX.1: ONE join only — the user resolution. The service
+    // resolution is a correlated scalar subquery inside the projection,
+    // never a join: registry multiplicity per code is legal platform
+    // design (offline re-registration history) and a join multiplies rows.
+    expect(joins).toHaveLength(1);
     expect(joins[0].type).toBe("LEFT");
     expect(joins[0].alias).toBe("creator");
     expect(joins[0].options?.castRightTo).toBe("uuid");
     expect(joins[0].options?.castLeftTo).toBe("uuid");
-    // Second join: `system:<code>` writers resolve through the platform
-    // service registry (CASE guard keeps other `x:<code>` actors out).
-    expect(joins[1].type).toBe("LEFT");
-    expect(joins[1].alias).toBe("creator_svc");
-    expect(joins[1].options?.rightExpr).toBe(
-      'CASE WHEN "public"."dal_test_simple_audit"."changed_by" LIKE \'system:%\' THEN split_part("public"."dal_test_simple_audit"."changed_by", \':\', 2) END',
-    );
 
     expect(projections).toHaveLength(2);
     expect(projections[0]).toEqual({
       kind: "expr",
-      expr: 'COALESCE("creator"."display_name", "creator_svc"."name", "public"."dal_test_simple_audit"."changed_by")',
+      expr:
+        'COALESCE("creator"."display_name", ' +
+        '(SELECT sr."name" FROM "public"."service_registry" sr WHERE "public"."dal_test_simple_audit"."changed_by" LIKE \'system:%\' AND sr."code" = split_part("public"."dal_test_simple_audit"."changed_by", \':\', 2) ORDER BY (sr."status" = \'online\') DESC, sr."updated_at" DESC LIMIT 1), ' +
+        '"public"."dal_test_simple_audit"."changed_by")',
       alias: "changed_by_display_name",
     });
     expect(projections[1]).toEqual({ kind: "expr", expr: '"creator"."idp_code"', alias: "changed_by_idp_code" });
+    // Fanout impossible by construction: no join may target the registry.
+    expect(joins.some((j) => j.alias === "creator_svc")).toBe(false);
   });
 
   it("buildAuditTrailJoins: resolves display_name via LEFT JOIN", async () => {

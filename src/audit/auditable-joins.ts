@@ -7,7 +7,7 @@
  */
 
 import type { EntityClass } from "../meta/entity-meta.js";
-import { getEntityPersistenceMeta, getColumnName } from "../meta/entity-decorators.js";
+import { getEntityPersistenceMeta, getColumnName, getQualifiedTableName } from "../meta/entity-decorators.js";
 import { ServiceRegistryRefEntity } from "../entities/service-registry-ref-entity.js";
 import { Join, field, Project } from "../query/dsl.js";
 import { renderDisplayTemplate } from "../query/display-template.js";
@@ -62,14 +62,15 @@ export function buildAuditableJoins(
  * Useful when you only need specific audit fields to reduce query overhead.
  *
  * When `serviceEntity` is supplied (platform `service_registry` projection),
- * every actor column also joins it on `code = split_part(actor, ':', 2)` —
- * the `system:<code>` writer convention — so `<col>_name` resolves
- * `COALESCE(user.display_name, service.name)` and two verbatim verdict
- * projections feed the lazy-ref contract:
+ * every actor column resolves the `system:<code>` writer convention through
+ * a correlated scalar subquery — NEVER a join (registry multiplicity per
+ * code is legal platform design; a join on it multiplies the base rows) —
+ * so `<col>_name` resolves `COALESCE(user.display_name, (scalar service
+ * name))` and two verbatim verdict projections feed the lazy-ref contract:
  * `<col>_ref_entity` (`'user_profile' | 'service_registry' | NULL` — NULL
- * for writers no join resolved, e.g. `migration-*`) and `<col>_ref_key`
- * (the resolved key). The verdict is JOIN-MATCH driven, not string-shaped:
- * whichever join found a row owns the ref.
+ * for writers nothing resolved, e.g. `migration-*`) and `<col>_ref_key`
+ * (the resolved key). The verdict is RESOLUTION-MATCH driven, not
+ * string-shaped: whichever source found a row owns the ref.
  *
  * @param entity - The entity class implementing IAuditableEntity
  * @param userEntity - The user entity class (e.g. UserProfileEntity)
@@ -94,10 +95,30 @@ export function buildAuditableJoinsSelective(
 ): ReturnType<typeof Join.on>[] {
   const joins: ReturnType<typeof Join.on>[] = [];
   const { includeCreator = true, includeUpdater = true, includeDeleter = true, includeCloner = false, serviceEntity } = options;
+  // Service resolution is a correlated scalar subquery, NEVER a join: the
+  // registry legitimately carries multiple rows per `code` (re-registration
+  // at a new address keeps the old row as offline history — the platform's
+  // partial uniqueness is (code, base_url)), and a join on a non-unique key
+  // MULTIPLIES the base rows (measured ×4 in the wild — the browser-crashing
+  // mine of 2026-12). A scalar subquery yields at most one value per row BY
+  // CONSTRUCTION — fanout is impossible, not unlikely. The winner is
+  // deterministic: the online row first, then the most recently updated —
+  // offline history keeps resolving, never disappears. Cost is confined to
+  // the page rows (postgres evaluates the targetlist post-limit) and skipped
+  // entirely for user actors (COALESCE/CASE are lazy).
+  const svcTable = serviceEntity !== undefined ? getQualifiedTableName(serviceEntity) : undefined;
   const actorJoin = (col: "created_by" | "updated_by" | "deleted_by" | "cloned_by", alias: string) => {
-    const svcAlias = `${alias}_svc`;
     const colSql = quoteIdent(getColumnName(entity, col));
     const userNameSql = renderDisplayTemplate(USER_DISPLAY_TEMPLATE, userEntity, alias);
+    // `system:<code>` convention only — the LIKE guard keeps any other
+    // `x:<code>` actor (nats subjects, migration stamps) from false-matching
+    // a registry row, exactly like the retired join's CASE guard did.
+    const svcNameSql = svcTable !== undefined
+      ? `(SELECT sr."name" FROM ${svcTable} sr WHERE {self}.${colSql} LIKE 'system:%' AND sr."code" = split_part({self}.${colSql}, ':', 2) ORDER BY (sr."status" = 'online') DESC, sr."updated_at" DESC LIMIT 1)`
+      : undefined;
+    const svcMatchSql = svcTable !== undefined
+      ? `{self}.${colSql} LIKE 'system:%' AND EXISTS(SELECT 1 FROM ${svcTable} sr WHERE sr."code" = split_part({self}.${colSql}, ':', 2))`
+      : undefined;
     joins.push(
       Join.on(
         field(userEntity, "uuid" as any),
@@ -109,45 +130,29 @@ export function buildAuditableJoinsSelective(
           alias,
           display: {
             as: `${col}_name`,
-            sql: serviceEntity !== undefined
-              ? `COALESCE(${userNameSql}, ${quoteIdent(svcAlias)}."name")`
+            sql: svcNameSql !== undefined
+              ? `COALESCE(${userNameSql}, ${svcNameSql})`
               : userNameSql,
           },
-          projections: serviceEntity !== undefined
+          projections: svcMatchSql !== undefined
             ? [
                 {
                   as: `${col}_ref_entity`,
                   sql:
                     `CASE WHEN ${quoteIdent(alias)}."uuid" IS NOT NULL THEN 'user_profile' ` +
-                    `WHEN ${quoteIdent(svcAlias)}."code" IS NOT NULL THEN 'service_registry' END`,
+                    `WHEN ${svcMatchSql} THEN 'service_registry' END`,
                 },
                 {
                   as: `${col}_ref_key`,
                   sql:
                     `CASE WHEN ${quoteIdent(alias)}."uuid" IS NOT NULL THEN {self}.${colSql} ` +
-                    `ELSE ${quoteIdent(svcAlias)}."code" END`,
+                    `WHEN ${svcMatchSql} THEN split_part({self}.${colSql}, ':', 2) END`,
                 },
               ]
             : undefined,
         }
       )
     );
-    if (serviceEntity !== undefined) {
-      joins.push(
-        Join.on(
-          field(serviceEntity, "code" as any),
-          field(entity, col as any),
-          "LEFT",
-          {
-            alias: svcAlias,
-            // `system:<code>` convention only — the CASE guard keeps any
-            // other `x:<code>` actor (nats subjects, migration stamps)
-            // from false-matching a registry row.
-            rightExpr: `CASE WHEN {self}.${colSql} LIKE 'system:%' THEN split_part({self}.${colSql}, ':', 2) END`,
-          }
-        )
-      );
-    }
   };
 
   if (includeCreator) actorJoin("created_by", "creator");
@@ -187,6 +192,15 @@ export function buildAuditTrailJoins(
   const changedByCol = meta.auditTrailChangedByColumn ?? "changed_by";
   const changedByColSql = quoteIdent(changedByCol);
 
+  // `system:<code>` writers resolve through the platform registry as a
+  // correlated scalar subquery — NEVER a join: registry multiplicity per
+  // code is legal (offline re-registration history) and a join would
+  // multiply the audit rows. Scalar = at most one value BY CONSTRUCTION;
+  // winner deterministic (online first, then most recent). Same doctrine
+  // as buildAuditableJoinsSelective above.
+  const svcTable = getQualifiedTableName(ServiceRegistryRefEntity);
+  const svcNameSql =
+    `(SELECT sr."name" FROM ${svcTable} sr WHERE ${baseTableRef}.${changedByColSql} LIKE 'system:%' AND sr."code" = split_part(${baseTableRef}.${changedByColSql}, ':', 2) ORDER BY (sr."status" = 'online') DESC, sr."updated_at" DESC LIMIT 1)`;
   return {
     joins: [
       Join.on(
@@ -195,18 +209,10 @@ export function buildAuditTrailJoins(
         "LEFT",
         { castRightTo: "uuid", castLeftTo: "uuid", alias: "creator" },
       ),
-      // `system:<code>` writers resolve through the platform registry —
-      // the CASE guard keeps other `x:<code>` actors from false-matching.
-      Join.on(
-        field(ServiceRegistryRefEntity, "code" as any),
-        field(auditEntity, changedByCol as any),
-        "LEFT",
-        { alias: "creator_svc", rightExpr: `CASE WHEN ${baseTableRef}.${changedByColSql} LIKE 'system:%' THEN split_part(${baseTableRef}.${changedByColSql}, ':', 2) END` },
-      ),
     ],
     projections: [
       Project.expr(
-        `COALESCE("creator"."display_name", "creator_svc"."name", ${baseTableRef}.${changedByColSql})`,
+        `COALESCE("creator"."display_name", ${svcNameSql}, ${baseTableRef}.${changedByColSql})`,
         "changed_by_display_name",
       ),
       Project.expr('"creator"."idp_code"', "changed_by_idp_code"),

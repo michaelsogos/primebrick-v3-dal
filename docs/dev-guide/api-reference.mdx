@@ -4600,6 +4600,20 @@ Machine-syntax varchar formats — columns whose wire strings are canonical
 
 ### `MANIFEST_FILENAME`
 
+Patch provenance: db-meta/MANIFEST.json + db-meta/keys.json.
+
+MANIFEST.json:
+  &#123; version, key_id, issued_at, patches: &#123; "&#60;patch_name&#62;": "&#60;sha256&#62;" &#125;, signature &#125;
+  signature = ed25519 over the canonical JSON of everything except `signature`.
+
+keys.json (committed keyring — adding a key IS the trust decision, code-reviewed):
+  [&#123; key_id, algo: "ed25519", public_key: "&#60;base64 spki&#62;", trust: "release" | "dev" &#125;]
+
+Threat model: a .sql file dropped on disk by an exploit is refused — it is not
+in the manifest; a tampered patch fails sha; a rewritten manifest fails the
+signature; forging a signature needs the private key, which never lives on a
+runtime machine (CI signs with the release key; devs sign with a dev key).
+
 **Type:** `"MANIFEST.json"`
 
 ### `MIN_SCHEDULE_INTERVAL_MS`
@@ -5186,14 +5200,15 @@ Enhanced version that allows selective joins (e.g., only creator and updater).
 Useful when you only need specific audit fields to reduce query overhead.
 
 When `serviceEntity` is supplied (platform `service_registry` projection),
-every actor column also joins it on `code = split_part(actor, ':', 2)` —
-the `system:<code>` writer convention — so `<col>_name` resolves
-`COALESCE(user.display_name, service.name)` and two verbatim verdict
-projections feed the lazy-ref contract:
+every actor column resolves the `system:<code>` writer convention through
+a correlated scalar subquery — NEVER a join (registry multiplicity per
+code is legal platform design; a join on it multiplies the base rows) —
+so `<col>_name` resolves `COALESCE(user.display_name, (scalar service
+name))` and two verbatim verdict projections feed the lazy-ref contract:
 `<col>_ref_entity` (`'user_profile' | 'service_registry' | NULL` — NULL
-for writers no join resolved, e.g. `migration-*`) and `<col>_ref_key`
-(the resolved key). The verdict is JOIN-MATCH driven, not string-shaped:
-whichever join found a row owns the ref.
+for writers nothing resolved, e.g. `migration-*`) and `<col>_ref_key`
+(the resolved key). The verdict is RESOLUTION-MATCH driven, not
+string-shaped: whichever source found a row owns the ref.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -6521,13 +6536,13 @@ Property keys that map to SQL columns (implicit + decorated).
 |-----------|------|-------------|
 | ctor | `EntityClass` |  |
 
-### `loadKeyring(keysPath): TrustedKey[]`
+### `loadKeyring(keysPath): Promise<TrustedKey[]>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | keysPath | `string` |  |
 
-### `loadManifest(manifestPath): PatchManifest \| null`
+### `loadManifest(manifestPath): Promise<PatchManifest \| null>`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
@@ -7721,7 +7736,7 @@ emissions fall back to the default console writer once a host was seen.
 |-----------|------|-------------|
 | body | `string` |  |
 
-### `signManifest(manifest, privateKeyB64): PatchManifest`
+### `signManifest(manifest, privateKeyB64): Promise<PatchManifest>`
 
 Sign a manifest body (entries already updated) with a PEM/DER private key.
 
@@ -8033,7 +8048,7 @@ every used token requires its field; unused slots must NOT be supplied
 | pattern | `SequencePattern` |  |
 | partitions | `Partial<Record<SequenceSezToken, string>> \| undefined` |  |
 
-### `verifyManifest(manifest, keyring, allowedTrust): TrustedKey`
+### `verifyManifest(manifest, keyring, allowedTrust): Promise<TrustedKey>`
 
 Verify manifest signature against the keyring (filtered by allowed trust levels).
 
@@ -8096,7 +8111,7 @@ Registry-level hook: scan every registered entity and append the
 |-----------|------|-------------|
 | registry | `readonly EntityClass[]` |  |
 
-### `writeManifest(manifestPath, manifest): void`
+### `writeManifest(manifestPath, manifest): Promise<void>`
 
 Write manifest (used by compare/sign tooling).
 

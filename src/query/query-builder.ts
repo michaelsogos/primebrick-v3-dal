@@ -202,8 +202,13 @@ function renderProjection(entity: EntityClass, fields: FieldProjector[] | undefi
       if (j.display) {
         const rightCol = getColumnName(j.right.entity, j.right.key);
         const rightRef = `${qTable(j.right.entity, j.right.entity === entity ? tableNameOverride : undefined)}.${quoteIdent(rightCol)}`;
+        // `{self}` resolves in display sql exactly like in the verbatim
+        // projections below — the audit-actor service resolution carries
+        // correlated subqueries over the base column. No-op for every
+        // pre-existing display (join-alias references only).
+        const selfRef = qTable(entity, tableNameOverride);
         projections.push(
-          `COALESCE(${j.display.sql}, ${rightRef}::text) AS ${quoteIdent(j.display.as)}`
+          `COALESCE(${j.display.sql.replaceAll("{self}", selfRef)}, ${rightRef}::text) AS ${quoteIdent(j.display.as)}`
         );
       }
       if (j.projections) {
