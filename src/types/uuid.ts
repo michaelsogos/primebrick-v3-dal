@@ -9,8 +9,6 @@
  * type automatically — no `pgType` needed.
  */
 
-import { getRandomValues } from "node:crypto";
-
 declare const uuidBrand: unique symbol;
 export type UUID = string & { readonly [uuidBrand]: "UUID" };
 
@@ -48,7 +46,7 @@ export function toUuidV7(v: string): UUID {
  * produces — app-injected uuids pass the v7 boundary guard.
  */
 export function newUuidV7(): UUID {
-  const rand = getRandomValues(new Uint8Array(10));
+  const rand = crypto.getRandomValues(new Uint8Array(10));
   let randA = BigInt((rand[0]! << 8) | rand[1]!) & 0xfffn;
   let randB = 0n;
   for (let i = 2; i < 10; i++) randB = (randB << 8n) | BigInt(rand[i]!);
