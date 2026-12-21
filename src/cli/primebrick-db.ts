@@ -20,7 +20,8 @@
  *       re-sign MANIFEST.json (dev key locally, release key only in CI)
  *   primebrick-db keygen  --key-id <id> --trust <release|dev> [--out db-meta]
  *       generate an ed25519 keypair; pubkey goes to keys.json, private key
- *       is printed ONCE (dev: keep in workspace temp; release: CI secret)
+ *       is written to ~/.primebrick/keys/ by construction (R.46); the console
+ *       print is the fallback for the release lane (CI secrets) — never commit it
  *
  * Patch generation / application NEVER happens via git hooks in prod and
  * NEVER ships in env vars — mode is read from <schema>.config_entries.
@@ -28,6 +29,8 @@
 
 import { joinPath as join, resolvePath as resolve } from "../path/path-lite.js";
 import { Pool } from "pg";
+import { homedir } from "node:os";
+import { mkdirSync, chmodSync } from "node:fs";
 import {
   buildDatabaseSnapshot,
   buildEntitySnapshot,
@@ -369,10 +372,30 @@ async function cmdStatus(flags: Record<string, string>): Promise<void> {
   }
 }
 
+// ─── canonical dev-key custody home (R.46) ────────────────────
+// The print-once-and-hope trap caused the dev-micha near-loss: custody must
+// be construction, never a human gesture. Every keygen writes the private
+// key here; sign discovers it when --key is absent. Outside every repo and
+// outside the wipeable temp — it survives git cleans, re-clones, temp wipes.
+function canonicalKeyHome(): string {
+  return join(resolve(homedir()), ".primebrick", "keys");
+}
+function canonicalKeyPath(keyId: string): string {
+  return join(canonicalKeyHome(), `${keyId}.ed25519.pkcs8.b64`);
+}
+
 async function cmdSign(flags: Record<string, string>): Promise<void> {
   const dbMetaDir = resolve(need(flags, "db-meta"));
   const keyId = need(flags, "key-id");
-  let keyB64 = need(flags, "key");
+  let keyB64 = flags["key"] ?? "";
+  if (!keyB64) {
+    const discovered = canonicalKeyPath(keyId);
+    const discoveredFile = Bun.file(discovered);
+    if (!(await discoveredFile.exists())) {
+      throw new Error(`missing --key and no canonical-home key at ${discovered} — pass --key <b64|@file> or run keygen on this machine`);
+    }
+    keyB64 = (await discoveredFile.text()).trim();
+  }
   if (keyB64.startsWith("@")) keyB64 = (await Bun.file(resolve(keyB64.slice(1))).text()).trim();
 
   const { manifestPath } = manifestPaths(dbMetaDir);
@@ -418,11 +441,19 @@ async function cmdKeygen(flags: Record<string, string>): Promise<void> {
   const privB64 = Buffer.from(await crypto.subtle.exportKey("pkcs8", kp.privateKey)).toString("base64");
   const pubB64 = Buffer.from(await crypto.subtle.exportKey("spki", kp.publicKey)).toString("base64");
 
+  // Custody is construction, never a console gesture (R.46): the private key
+  // is written to the canonical home on this machine — outside every repo and
+  // outside the wipeable temp. The console print stays as a fallback for the
+  // release-trust lane (CI secrets), but dev custody no longer depends on it.
+  const keyPath = canonicalKeyPath(keyId);
+  mkdirSync(canonicalKeyHome(), { recursive: true });
+  await Bun.write(keyPath, privB64 + "\n");
+  try { chmodSync(keyPath, 0o600); } catch { /* windows acl — best effort */ }
   console.log(`key_id:      ${keyId}`);
   console.log(`trust:       ${trust}`);
   console.log(`public_key:  ${pubB64}`);
   console.log(`private_key: ${privB64}`);
-  console.warn("private key printed ONCE — store it in the workspace temp dir or CI secrets, never commit it");
+  console.log(`custody:     written to ${keyPath} — never commit it`);;
 
   const out = flags["out"];
   if (out) {

@@ -138,7 +138,7 @@ primebrick-db sign    --db-meta <dir> --key <b64|@file> --key-id <id>
     # re-sign MANIFEST.json after adding a patch (dev key locally,
     # release key only in CI)
 primebrick-db keygen  --key-id <id> --trust <release|dev> [--out db-meta]
-    # Ed25519 keypair; pubkey → keys.json, private key printed ONCE
+    # Ed25519 keypair; pubkey → keys.json, private key written to ~/.primebrick/keys/ (never commit it)
 ```
 
 `--schema` on `check`/`compare` is the **comma-separated schema domain**
