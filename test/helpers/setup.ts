@@ -181,17 +181,24 @@ export async function setupTestSchema(): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS user_profiles_uuid_idx ON user_profiles (uuid);
   `);
 
-  // Platform service registry — the audit-actor joins resolve `system:<code>`
-  // writers through `public.service_registry` (ServiceRegistryRefEntity).
-  // Minimal projection shape (uuid/code/name); the real table satisfies
-  // IF NOT EXISTS on dev DBs.
+  // Platform service registry — the audit-actor resolution reads
+  // `public.service_registry` (ServiceRegistryRefEntity). Projection shape
+  // carrying the columns the resolution consumes. CARDINALITY MIRRORS THE
+  // REAL PLATFORM CONTRACT: unique per (code, base_url) — re-registration
+  // at a new address legitimately leaves multiple rows per code (the old
+  // row stays as offline history). A unique index on code alone would make
+  // the measurement world blind to the fanout the real platform allows —
+  // that lie is exactly how the join-multiplication mine stayed invisible.
   await db.query(`
     CREATE TABLE IF NOT EXISTS service_registry (
       uuid         uuid NOT NULL DEFAULT uuidv7() PRIMARY KEY,
       code         varchar(100) NOT NULL,
-      name         varchar(255)
+      base_url     text NOT NULL DEFAULT '',
+      name         varchar(255),
+      status       text NOT NULL DEFAULT 'unknown',
+      updated_at   timestamptz NOT NULL DEFAULT now()
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS service_registry_code_idx ON service_registry (code);
+    CREATE UNIQUE INDEX IF NOT EXISTS service_registry_code_base_url_idx ON service_registry (code, base_url);
   `);
 
   // Type-rich test table

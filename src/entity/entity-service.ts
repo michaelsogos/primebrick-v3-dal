@@ -1439,9 +1439,12 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
             // Joined-name search resolves the join's display expression —
             // the searchable surface — COALESCE'd onto the raw column
             // value (same fallback as the `*_name` projection; a uuid
-            // column cannot serve ILIKE directly → 42883).
+            // column cannot serve ILIKE directly → 42883). `{self}`
+            // resolves exactly like the builder's own projection rendering —
+            // the audit-actor service resolution carries correlated
+            // subqueries over the base column.
             ors.push(Filter.expr(
-              { sql: `COALESCE(${nameJoin.sql}, ${selfRef}."${f}"::text)` },
+              { sql: `COALESCE(${nameJoin.sql.replaceAll("{self}", selfRef)}, ${selfRef}."${f}"::text)` },
               "ILIKE",
               { sql: "? ESCAPE '#'", params: [needle] },
               "OR",
