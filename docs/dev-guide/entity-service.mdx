@@ -113,6 +113,26 @@ The returned object covers the full `EntityAction` surface:
 **Every write returns the real row** produced by `RETURNING` — there is
 no code path that yields `{uuid}` or `{success: true}`.
 
+## writeMode:"only" columns and read projections
+
+A column declared `@Column({ writeMode: "only" })` is write-never-read: it
+is excluded from the SQL projection itself on every generic read path, so
+PostgreSQL never returns it and no downstream strip logic is load-bearing
+for it:
+
+- `list`/`get`/`stream` never project it — the wire rows simply never carry
+  the property, for anyone, regardless of grants;
+- write echoes (`create`/`update`/`delete`/`restore`/`clone` RETURNING rows)
+  exclude it the same way;
+- the default (no-`fields`) projection of `find`/`query` excludes it too —
+  default projections are generic read paths;
+- **the one escape is explicitness**: an explicit `Project.field` projection
+  in a code-authored `svc.find`/`svc.query` projects it deliberately. This
+  is the OWASP automated-delivery seam for machine consumers whose physics
+  demands the value (the SigV4 verifier reading the HMAC secret is the
+  canonical case) — vertical business logic of the owning service, never a
+  wire concern. See [Entities: writeMode](./entities#column-writemode--the-write-path-lifecycle-enum).
+
 ## List machinery
 
 `list.list` config declares — per entity — the only variation allowed:

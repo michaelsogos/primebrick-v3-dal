@@ -181,17 +181,24 @@ export async function setupTestSchema(): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS user_profiles_uuid_idx ON user_profiles (uuid);
   `);
 
-  // Platform service registry — the audit-actor joins resolve `system:<code>`
-  // writers through `public.service_registry` (ServiceRegistryRefEntity).
-  // Minimal projection shape (uuid/code/name); the real table satisfies
-  // IF NOT EXISTS on dev DBs.
+  // Platform service registry — the audit-actor resolution reads
+  // `public.service_registry` (ServiceRegistryRefEntity). Projection shape
+  // carrying the columns the resolution consumes. CARDINALITY MIRRORS THE
+  // REAL PLATFORM CONTRACT: unique per (code, base_url) — re-registration
+  // at a new address legitimately leaves multiple rows per code (the old
+  // row stays as offline history). A unique index on code alone would make
+  // the measurement world blind to the fanout the real platform allows —
+  // that lie is exactly how the join-multiplication mine stayed invisible.
   await db.query(`
     CREATE TABLE IF NOT EXISTS service_registry (
       uuid         uuid NOT NULL DEFAULT uuidv7() PRIMARY KEY,
       code         varchar(100) NOT NULL,
-      name         varchar(255)
+      base_url     text NOT NULL DEFAULT '',
+      name         varchar(255),
+      status       text NOT NULL DEFAULT 'unknown',
+      updated_at   timestamptz NOT NULL DEFAULT now()
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS service_registry_code_idx ON service_registry (code);
+    CREATE UNIQUE INDEX IF NOT EXISTS service_registry_code_base_url_idx ON service_registry (code, base_url);
   `);
 
   // Type-rich test table
@@ -284,7 +291,7 @@ export async function setupTestSchema(): Promise<void> {
       pattern         text NOT NULL,
       step            bigint NOT NULL,
       start           bigint NOT NULL,
-      tz              varchar(100),
+      tz              varchar(100) NOT NULL DEFAULT 'UTC',
       description_key varchar(200),
       sez             varchar(200),
       sez2            varchar(200),
@@ -323,6 +330,14 @@ export async function setupTestSchema(): Promise<void> {
     ALTER TABLE sequences
       ALTER COLUMN revive_every TYPE varchar(40),
       ALTER COLUMN revive_grace TYPE varchar(40);
+    -- production-fidelity reconciliation: the catalog tz is NOT NULL with
+    -- UTC default in production (patch 20261124144443) — the test schema
+    -- historically carried it nullable, which MASKED the materialize-path
+    -- explicit-null bug (a tz-less declaration crashed only in production).
+    -- Reconcile stale dev schemas idempotently; fresh schemas are born right.
+    UPDATE sequences SET tz = 'UTC' WHERE tz IS NULL;
+    ALTER TABLE sequences ALTER COLUMN tz SET DEFAULT 'UTC';
+    ALTER TABLE sequences ALTER COLUMN tz SET NOT NULL;
     -- revive columns on already-provisioned test schemas
     ALTER TABLE sequences
       ADD COLUMN IF NOT EXISTS sez          varchar(200),
@@ -415,6 +430,20 @@ export async function setupTestSchema(): Promise<void> {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS dal_test_write_once_uuid_idx ON dal_test_write_once (uuid);
   `);
+
+  // Unique-contract probe table — partial boolean predicate + NULLS NOT DISTINCT.
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS dal_test_unique_contract (
+      id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      uuid          uuid NOT NULL DEFAULT uuidv7(),
+      assistant_key text NOT NULL,
+      model_key     text,
+      is_default    boolean NOT NULL DEFAULT false
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS dal_test_unique_contract_uuid_idx ON dal_test_unique_contract (uuid);
+    CREATE UNIQUE INDEX IF NOT EXISTS dal_test_unique_contract_default_uq ON dal_test_unique_contract (assistant_key) WHERE is_default;
+    CREATE UNIQUE INDEX IF NOT EXISTS dal_test_unique_contract_pair_nnd_uq ON dal_test_unique_contract (assistant_key, model_key) NULLS NOT DISTINCT;
+  `);
 }
 
 /**
@@ -424,7 +453,7 @@ export async function setupTestSchema(): Promise<void> {
 export async function truncateTestTables(): Promise<void> {
   const db = getTestPool();
   await db.query(`
-    TRUNCATE TABLE dal_test_simple, dal_test_simple_audit, dal_test_users, dal_test_types, test_bench_simple, test_bench_primitives, dal_test_ref_source, dal_test_rel_links, dal_test_seq, sequences, sequence_counters, dal_test_sync_probe, dal_test_write_once RESTART IDENTITY CASCADE;
+    TRUNCATE TABLE dal_test_simple, dal_test_simple_audit, dal_test_users, dal_test_types, test_bench_simple, test_bench_primitives, dal_test_ref_source, dal_test_rel_links, dal_test_seq, sequences, sequence_counters, dal_test_sync_probe, dal_test_write_once, dal_test_unique_contract RESTART IDENTITY CASCADE;
   `);
 }
 
@@ -434,6 +463,7 @@ export async function truncateTestTables(): Promise<void> {
 export async function dropTestSchema(): Promise<void> {
   const db = getTestPool();
   await db.query(`
+    DROP TABLE IF EXISTS dal_test_unique_contract CASCADE;
     DROP TABLE IF EXISTS dal_test_rel_links CASCADE;
     DROP TABLE IF EXISTS dal_test_ref_source CASCADE;
     DROP TABLE IF EXISTS dal_test_simple_audit CASCADE;

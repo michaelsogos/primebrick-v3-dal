@@ -56,6 +56,18 @@ export class UnknownColumnError extends DalError {
 }
 
 /** Thrown when a validation check fails (e.g. empty updates object, missing actor). */
+/** FLE read-path — a filter/sort/reference touches a `@FieldSecured` column
+ *  through the SQL query plane. Secured columns are never queryable via SQL
+ *  (random-iv ciphertext is equality-useless); the RAM query index (piece 6)
+ *  is the only query plane. Fail-fast typed error — never a silent-ignore,
+ *  never the raw SQL error of a missing base column. */
+export class FleSecuredQueryError extends DalError {
+  readonly code = "FLE_SECURED_QUERY";
+  constructor(message: string) {
+    super(message);
+  }
+}
+
 export class ValidationError extends DalError {
   // typed as `string` (not the literal) so validation specializations can
   // narrow the wire code — e.g. `PageSizeExceededError` carries ERR13 while

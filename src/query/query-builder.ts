@@ -1,8 +1,9 @@
 import type { EntityClass } from "../meta/entity-meta.js";
-import { getColumnName, getCalculatedColumn, getEntityPersistenceMeta, getTableName, getQualifiedTableName } from "../meta/entity-meta.js";
+import { getColumnName, getCalculatedColumn, getEntityPersistenceMeta, getTableName, getQualifiedTableName, physicalBaseColumns } from "../meta/entity-meta.js";
 
 import type { FieldProjector, FieldRef, FilterExpr, GroupByOperand, JoinExpr, SortingExpr } from "./dsl.js";
 import type { WithDeletedRecords } from "../types/types.js";
+import { FleSecuredQueryError } from "../errors/errors.js";
 
 export type SqlQuery = { text: string; values: unknown[] };
 
@@ -17,6 +18,56 @@ function assertValidIdentPart(s: string, what: string): void {
 export function quoteIdent(ident: string): string {
   assertValidIdentPart(ident, "identifier");
   return `"${ident}"`;
+}
+
+
+// ── FLE read-path (piece 5 ratified) ─────────────────────────────────────
+//
+// The ext auto-join is census-driven inside the single query chokepoint —
+// consumers never write the join manually. `<table>_pii` is the wide 1:1
+// ciphertext table keyed by `entity_uuid`; the projection routes secured
+// columns to the join alias so rows come back ciphertext-shaped and the
+// decrypt edge (entity-service, post-cache) owns the plaintext transition.
+const FLE_ALIAS = "__fle";
+
+function fleSecuredCols(entity: EntityClass) {
+  const meta = getEntityPersistenceMeta(entity);
+  return Object.values(meta.columns).filter((c) => c.fieldSecured);
+}
+
+function fleIsSecuredRef(baseEntity: EntityClass, ref: { entity: EntityClass; key: string }): boolean {
+  if (ref.entity !== baseEntity) return false;
+  const meta = getEntityPersistenceMeta(ref.entity);
+  const sql = getColumnName(ref.entity, ref.key);
+  return meta.columns[sql]?.fieldSecured === true;
+}
+
+/** Query-oracle enforcement (piece 5/8): filter/sort on a secured column can
+ *  never work in SQL (random-iv ciphertext) and MUST fail fast typed — never
+ *  the raw missing-column SQL error, never a silent-ignore. */
+function fleAssertNoSecuredQueryRefs(
+  baseEntity: EntityClass,
+  filters: FilterExpr[] | undefined,
+  sorting: SortingExpr[] | undefined,
+): void {
+  const check = (ref: { entity: EntityClass; key: string }, where: string) => {
+    if (!fleIsSecuredRef(baseEntity, ref)) return;
+    const sql = getColumnName(ref.entity, ref.key);
+    throw new FleSecuredQueryError(
+      `${where} references secured column '${sql}' — secured columns are never SQL-queryable ` +
+        `(the RAM query index is the only query plane); refusing the query instead of silently lying`,
+    );
+  };
+  const walk = (exprs: FilterExpr[] | undefined) => {
+    for (const f of exprs ?? []) {
+      if (f.kind === "field_value" || f.kind === "field_field") check((f as any).left, "filter");
+      if (f.kind === "group") walk((f as any).filters);
+    }
+  };
+  walk(filters);
+  for (const so of sorting ?? []) {
+    if ("field" in so && so.field) check(so.field as any, "sort");
+  }
 }
 
 function qTable(entity: EntityClass, tableNameOverride?: string): string {
@@ -106,20 +157,37 @@ function renderProjection(entity: EntityClass, fields: FieldProjector[] | undefi
       if (f.kind === "expr") {
         return `${renderExprOperand(w, { sql: f.expr, params: f.params })} AS ${quoteIdent(f.alias)}`;
       }
+      const sqlN = getColumnName(f.field.entity, f.field.key);
+      const colMeta = getEntityPersistenceMeta(f.field.entity).columns[sqlN];
+      const alias = f.alias ?? sqlN;
+      assertValidIdentPart(alias, "projectionAlias");
+      // FLE: base-entity secured columns route to the ext join alias —
+      // the base table physically cannot carry them (piece 5).
+      if (!tableNameOverride && f.field.entity === entity && colMeta?.fieldSecured) {
+        return `${FLE_ALIAS}.${quoteIdent(sqlN)} AS ${quoteIdent(alias)}`;
+      }
       // Use override table name only when the field's entity matches the base entity
       const useOverride = tableNameOverride && f.field.entity === entity ? tableNameOverride : undefined;
       const t = qTable(f.field.entity, useOverride);
       const c = qCol(f.field.entity, f.field.key);
-      const alias = f.alias ?? getColumnName(f.field.entity, f.field.key);
-      assertValidIdentPart(alias, "projectionAlias");
       return `${t}.${c} AS ${quoteIdent(alias)}`;
     }));
   } else {
     // Default: all persisted columns from base entity, aliased to TS property name.
+    // FLE physical invariant: `@FieldSecured` columns never live in the base
+    // table — they are served app-side by the read path (M4), never selected.
     const meta = getEntityPersistenceMeta(entity);
-    for (const c of Object.values(meta.columns)) {
+    for (const c of physicalBaseColumns(meta)) {
       assertValidIdentPart(c.propertyKey, "propertyKey");
       projections.push(`${qTable(entity, tableNameOverride)}.${quoteIdent(c.sqlName)} AS ${quoteIdent(c.propertyKey)}`);
+    }
+    // FLE auto-expansion (piece 5 ratified): the default finder projection
+    // auto-includes every secured column from the ext join — ciphertext-shaped
+    // rows, decrypted at the entity-service edge after the cache boundary.
+    if (!tableNameOverride) {
+      for (const c of fleSecuredCols(entity)) {
+        projections.push(`${FLE_ALIAS}.${quoteIdent(c.sqlName)} AS ${quoteIdent(c.propertyKey)}`);
+      }
     }
   }
 
@@ -134,8 +202,13 @@ function renderProjection(entity: EntityClass, fields: FieldProjector[] | undefi
       if (j.display) {
         const rightCol = getColumnName(j.right.entity, j.right.key);
         const rightRef = `${qTable(j.right.entity, j.right.entity === entity ? tableNameOverride : undefined)}.${quoteIdent(rightCol)}`;
+        // `{self}` resolves in display sql exactly like in the verbatim
+        // projections below — the audit-actor service resolution carries
+        // correlated subqueries over the base column. No-op for every
+        // pre-existing display (join-alias references only).
+        const selfRef = qTable(entity, tableNameOverride);
         projections.push(
-          `COALESCE(${j.display.sql}, ${rightRef}::text) AS ${quoteIdent(j.display.as)}`
+          `COALESCE(${j.display.sql.replaceAll("{self}", selfRef)}, ${rightRef}::text) AS ${quoteIdent(j.display.as)}`
         );
       }
       if (j.projections) {
@@ -449,6 +522,12 @@ export function buildSelectQuery(input: SelectQueryInput): SqlQuery {
   const w = new ParamWriter();
   const baseTable = qTable(input.entity, input.tableName);
 
+  // FLE query-oracle enforcement (piece 5): filter/sort on secured columns
+  // fails fast typed — before ANY SQL shape is emitted, the exists fast-path
+  // included (it used to early-return ahead of this guard: a raw missing-column
+  // SQL error escaped instead of the typed refusal — hole closed 2026-12-16).
+  fleAssertNoSecuredQueryRefs(input.entity, input.filters, input.sorting);
+
   if (input.exists) {
     const existsJoins = renderJoins(input.joins, input.entity, input.tableName);
     const existsWhere = renderWhere(w, input.entity, input.deletedRecords, input.filters, input.tableName);
@@ -467,6 +546,19 @@ export function buildSelectQuery(input: SelectQueryInput): SqlQuery {
   const vecParam = input.vectorOrder ? w.add(input.vectorOrder.vectorLiteral) : null;
 
   const projection = renderProjection(input.entity, input.fields, input.joins, input.tableName, w);
+
+  // FLE ext auto-join (piece 5 ratified): census-driven, only when the
+  // projection actually touches secured columns of the base entity —
+  // cost-isolation by construction. Skipped under a table-name override
+  // (audit reads and friends never join the live ext table).
+  const fleMeta = getEntityPersistenceMeta(input.entity);
+  const fleCols = fleSecuredCols(input.entity);
+  const fleProjected = input.fields && input.fields.length > 0
+    ? input.fields.some((f) => f.kind === "field" && fleIsSecuredRef(input.entity, f.field as any))
+    : fleCols.length > 0;
+  const fleJoin = !input.tableName && fleProjected && fleCols.length > 0
+    ? `LEFT JOIN ${quoteIdent(fleMeta.tableSchema)}.${quoteIdent(fleMeta.tableName + "_pii")} ${FLE_ALIAS} ON ${FLE_ALIAS}.${quoteIdent("entity_uuid")} = ${baseTable}.${quoteIdent("uuid")}`
+    : null;
   if (input.vectorOrder?.scoreAlias) {
     const vf = qQualifiedField(input.vectorOrder.field.entity, input.vectorOrder.field.key, input.tableName);
     const score =
@@ -488,7 +580,14 @@ export function buildSelectQuery(input: SelectQueryInput): SqlQuery {
   const parts: string[] = [];
   parts.push(`SELECT ${projection.join(", ")} FROM ${baseTable}`);
   if (renderedJoins.length) parts.push(renderedJoins.join(" "));
+  if (fleJoin) parts.push(fleJoin);
   if (where.length) parts.push(`WHERE ${where.join(" AND ")}`);
+  // GROUP BY with secured projections: the ext join is 1:1 on the base uuid,
+  // so adding the ciphertext columns to the grouping never changes grouping
+  // semantics — it only satisfies the SQL projector rule.
+  if (fleJoin && groupBy.length > 0) {
+    for (const c of fleCols) groupBy.push(`${FLE_ALIAS}.${quoteIdent(c.sqlName)}`);
+  }
   if (groupBy.length) parts.push(`GROUP BY ${groupBy.join(", ")}`);
   if (having) parts.push(`HAVING ${having}`);
   if (orderBy) parts.push(`ORDER BY ${orderBy}`);
@@ -614,7 +713,7 @@ export function buildVectorSearchQuery(input: VectorHybridInput): SqlQuery {
       }
     }
   } else {
-    for (const c of Object.values(meta.columns)) {
+    for (const c of physicalBaseColumns(meta)) {
       projection.push(`${baseTable}.${quoteIdent(c.sqlName)} AS ${quoteIdent(c.propertyKey)}`);
     }
   }

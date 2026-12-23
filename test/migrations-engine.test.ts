@@ -234,7 +234,7 @@ async function writeManifestAndKeys(
     patches,
   };
   const manifest: PatchManifest = sign
-    ? signManifest(unsigned, priv)
+    ? await signManifest(unsigned, priv)
     : ({ ...unsigned, signature: "AA==" } as PatchManifest);
   writeFileSync(join(dir, "MANIFEST.json"), JSON.stringify(manifest, null, 2));
   writeFileSync(

@@ -331,6 +331,12 @@ export enum AuditAction {
   /** Record created by cloning an existing row (distinct from INSERT so the
    *  version history can label "created via clone" vs "created via form"). */
   CLONE = "CLONE",
+  /** Crypto-shredding oblio (piece 9 ratified): the subject keys of the
+   *  record's FLE chain were destroyed in one atomic transaction — the
+   *  secured values are physically unreadable for anyone from this instant,
+   *  INCLUDING the historical values in this very trail. Never an UPDATE:
+   *  it is a terminal, irreversible fact about the record. */
+  ANONYMIZE = "ANONYMIZE",
 }
 
 /** Logger port — consumers inject their own logger. */

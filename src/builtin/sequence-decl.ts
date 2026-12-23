@@ -33,6 +33,7 @@ import {
   type EntityMeta,
   type MetaColumn,
   type SequencePartitions,
+  type ModuleNavContribution,
 } from "@primebrick/core";
 
 import { DomainService } from "../entity/domain-service.js";
@@ -745,18 +746,21 @@ export interface BuiltinDeclCtx {
  *  sibling, appended LAST by createMicroservice (arrays carry the order
  *  at every level). label keys derive from the module's own schema
  *  namespace — never authored. */
-export function builtinSequenceNav(ctx: BuiltinDeclCtx) {
+export function builtinSequenceNav(ctx: BuiltinDeclCtx): ModuleNavContribution {
   const ns = ownedNamespace(ctx.schemas?.[0]);
   return {
-    sibling_id: "settings",
-    sibling_label_key: `${ns}.settings.nav.label`,
-    sibling_icon: "settings",
+    // The core-owned RELATIVE placement (2026-12 contract wave, parent B3):
+    // the leaf pins directly under the owner module's recursive settings
+    // group — never a legacy sibling_id. The SDK resolves prefix/href at
+    // merge time; dal stays wiring-agnostic.
+    group_path: ["settings"],
     leaf_id: "sequences",
     label_key: `${ns}.settings.nav.sequences`,
     icon: "sequence-numeric-right",
     entity: "sequence",
+    kind: "list",
     // Last BY DESIGN (user-ratified 2026-11-27): the pin clamps beyond the
-    // sibling's leaf count — the registry never floats mid-sibling again.
+    // group's leaf count — the registry never floats mid-group again.
     order: 1_000_000,
   };
 }

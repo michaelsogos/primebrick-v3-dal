@@ -108,7 +108,74 @@ Partitions older than the window are **dropped** at the next
 `partman.run_maintenance_proc()` run (`retention_keep_table = false`;
 `true` detaches instead, keeping them as plain tables for archival).
 
-**Scheduler**: nothing in the platform calls `run_maintenance_proc()`
-today — `pg_cron` is not installed. The sanctioned path is a
-service-side scheduled job calling `dal.partitionMaintenance(entities)` —
-it owns the dedicated client internally (consumers never touch `PoolClient`).
+**Scheduler**: the platform runs retention through the
+`partition_maintenance` system job — every service whose entity registry
+carries a retention surface mounts the callable automatically at boot and
+materializes its own nightly trigger (`0 3 * * *`) on the chancellor
+control plane. The fire rides **durable JetStream transport**
+(at-least-once + systemic dedupe): a service being down at fire time
+means the enforcement happens at the next boot, never a silent miss.
+The operator governs the cadence — editing the materialized trigger's
+`schedule_spec` is the sanctioned way to change or manually fire the
+maintenance. `pg_cron` is deliberately not installed.
+
+## Row-level retention — `@Retention`
+
+Partitioned tables expire by dropping partitions. Plain (non-partitioned)
+tables declare age-based expiry on the time column directly:
+
+```ts
+@Entity("auth_events")
+export class AuthEventEntity {
+  /** Retention default — 12 months: why-the-default lives here in JSDoc. */
+  @Retention("12 months")
+  @Column({ nullable: false, jsType: "instant", defaultSql: "clock_timestamp()" })
+  event_at: Date;
+}
+```
+
+The maintenance executor sweeps `DELETE ... WHERE <column> < now() -
+interval '<duration>'` for every `@Retention` table in the service
+registry — no per-entity code anywhere. The declaration is metadata only:
+**no DDL is emitted** (row-level sweep needs no physical artifact), so
+adding `@Retention` to an existing table is enforcement-immediate at the
+next maintenance fire, zero migrations.
+
+Choosing sweep vs partition: sweep is the default for operational logs —
+volumes stay tractable and the table keeps its simple physical shape.
+High-volume append-only tables should be born partitioned (`@Partition`)
+instead — bulk-DELETE cost at scale is real (WAL, dead tuples, vacuum),
+and PostgreSQL cannot convert a plain table to partitioned online.
+
+## Deployer overrides — `retention_override_<table>`
+
+The platform default is a floor informed by the compliance matrix, never
+a ceiling on the deployer's own policy. Any `@Retention` duration can be
+overridden per-deployment — either direction, shorter or longer — through
+a governed config entry in the service's own `config_entries` table:
+
+```
+key:   retention_override_auth_events
+value: 6 months        — any PostgreSQL interval literal
+type:  string
+```
+
+Contract:
+
+- The override **wins over the entity declaration** whenever present and
+  valid. Removing it restores the platform default — the system never
+  ends up policy-less.
+- The override can only **tune** a declared retention, never create one:
+  enforcement stays opt-in on the entity.
+- A **malformed** value never deletes anything: the table's sweep is
+  skipped and the run report carries the loud error
+  (`malformed retention override retention_override_<table>='...'`).
+  A wrong deletion is worse than a missed one — fail-loud, never silent.
+- Soft-deleted config rows never apply.
+- Partitioned parents are governed by `partman.part_config` instead —
+  the part_config retention already wins over the entity meta at runtime,
+  so the override layer is the row-sweep world's equivalent knob.
+
+The run report (carried onto the chancellor run row) names the effective
+retention per table and whether an override supplied it — the audit
+truth of which policy governed each deletion.

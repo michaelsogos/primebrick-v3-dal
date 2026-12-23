@@ -145,6 +145,15 @@ export interface DalConfig {
    * not trigger cache writes/invalidation before commit.
    */
   repoDecorator?: (repo: Repository) => Repository;
+
+  /**
+   * FLE key custody port (piece 4 Q4.3 ratified) — the injected seam through
+   * which writes on `@FieldSecured` columns resolve per-record DEKs. The DAL
+   * is a leaf: the consumer implements the port (mesh-root unwrap +
+   * `<schema>.crypto_keys` store). Absent port + secured write = the write
+   * fails closed with the codified custody error, never a plaintext fallback.
+   */
+  fieldKeyCustody?: import("../crypto/field-key-custody.js").FieldKeyCustodyPort;
 }
 
 export type { TimeoutOverrideOptions } from "../types/types.js";
@@ -160,8 +169,23 @@ const DEFAULTS = {
 } as const;
 
 export class Dal {
+  /** RAM query index cross-instance coherence port (piece 6.9) — structural
+   *  contract consumed by the SDK's wireEntityEventEmission: the dependency
+   *  direction is dal → sdk, so the SDK never imports this; the composition
+   *  root passes the Dal object and the SDK picks the port up structurally,
+   *  exactly like `eventPort`. */
+  readonly ramIndexEventHandler = async (event: {
+    entity: string;
+    uuid: string;
+    action: string;
+    version?: bigint;
+  }): Promise<void> => {
+    const { ramIndexHandleEntityEventByName } = await import("../query/ram-index.js");
+    await ramIndexHandleEntityEventByName(event.entity, event);
+  };
+
   /** The resolved configuration (defaults merged with user-provided config). */
-  readonly config: Required<Pick<DalConfig, "connectionString" | "schemas" | "max" | "statementTimeoutMs" | "bulkTimeoutMs" | "connectionTimeoutMillis" | "idleTimeoutMillis" | "applicationName">> & Pick<DalConfig, "maxUses" | "sharedTables" | "repoDecorator">;
+  readonly config: Required<Pick<DalConfig, "connectionString" | "schemas" | "max" | "statementTimeoutMs" | "bulkTimeoutMs" | "connectionTimeoutMillis" | "idleTimeoutMillis" | "applicationName">> & Pick<DalConfig, "maxUses" | "sharedTables" | "repoDecorator" | "fieldKeyCustody">;
 
   private readonly pool: Pool;
   private readonly repo: Repository;
@@ -185,6 +209,7 @@ export class Dal {
       maxUses: config.maxUses,
       sharedTables: config.sharedTables,
       applicationName: config.applicationName ?? DEFAULTS.applicationName,
+      fieldKeyCustody: config.fieldKeyCustody,
     };
 
     // 1. Register type parsers (idempotent, once per process)
@@ -237,8 +262,8 @@ export class Dal {
 
     // 3. Construct the internal Repository backed by the pool
     this.repo =
-      this.config.repoDecorator?.(new Repository(this.pool, REPO_INTERNAL, this.config.bulkTimeoutMs)) ??
-      new Repository(this.pool, REPO_INTERNAL, this.config.bulkTimeoutMs);
+      this.config.repoDecorator?.(new Repository(this.pool, REPO_INTERNAL, this.config.bulkTimeoutMs, this.config.fieldKeyCustody)) ??
+      new Repository(this.pool, REPO_INTERNAL, this.config.bulkTimeoutMs, this.config.fieldKeyCustody);
   }
 
   // ─── Pool lifecycle ───────────────────────────────────────────────────────
@@ -667,7 +692,7 @@ export class Dal {
           // no session-default restore needed.
           await client.query(`SET LOCAL statement_timeout TO ${options.timeoutMs}`);
         }
-        const txRepo = new Repository(client, REPO_INTERNAL, this.config.bulkTimeoutMs);
+        const txRepo = new Repository(client, REPO_INTERNAL, this.config.bulkTimeoutMs, this.config.fieldKeyCustody);
         // Entity events must never precede their durable write — drafts
         // buffer on the tx-scoped repo, drain post-COMMIT through
         // `eventPort`, and die silently on ROLLBACK.
@@ -680,6 +705,16 @@ export class Dal {
           void this.eventPort
             ?.emit(draft)
             .catch((err) => logger.error("[DAL Entity Event Error]", { error: err instanceof Error ? err.message : String(err) }));
+          // Local RAM-index coherence is SYNCHRONOUS (piece 9 ratified for
+          // the oblivion chain, correct for every write): the plaintext of a
+          // just-shredded row must not survive one instant longer than the
+          // keys in this process — waiting for the NATS echo would leave a
+          // window. The echo still arrives and re-applies idempotently.
+          try {
+            await this.ramIndexEventHandler(draft.event);
+          } catch (err) {
+            logger.error("[DAL RAM Index Sync Error]", { error: err instanceof Error ? err.message : String(err) });
+          }
         }
         return result;
       } catch (err) {
@@ -768,7 +803,11 @@ export class Dal {
     entities: readonly EntityClass[],
     options?: TimeoutOverrideOptions,
   ): Promise<PartitionMaintenanceReport> {
-    return this.withClient((client) => runPartitionMaintenance(client, entities), options);
+    // schemas[0] is the service home schema — where its config_entries live
+    // (BE: `system`; every US: its own schema). The retention override layer
+    // resolves `retention_override_<table>` there — the deployer policy
+    // rides the service's own governed config store.
+    return this.withClient((client) => runPartitionMaintenance(client, entities, this.config.schemas[0]), options);
   }
 
   // ─── Sequence revive ─────────────────────────────────────────────────

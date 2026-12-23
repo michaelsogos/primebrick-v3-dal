@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import type { SchemaMetaDiffV2 } from "./schema-snapshot.js";
 
 export function utcTimestampForFilename(d = new Date()): string {
@@ -73,7 +71,7 @@ export function patchNameFromFilename(filename: string): string {
 }
 
 export function sha256Hex(body: string): string {
-  return createHash("sha256").update(body, "utf8").digest("hex");
+  return new Bun.CryptoHasher("sha256").update(body, "utf8").digest("hex");
 }
 
 /**

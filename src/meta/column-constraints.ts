@@ -198,6 +198,23 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       ...(ianaZoneByInstant.has(col.key)
         ? { datetime_iana_toggle: { record_iana_field: ianaZoneByInstant.get(col.key)! } }
         : {}),
+      // `@FieldSecured` — the served secured+hot+personal_data facts are
+      // class facts (piece 3.5): the FE cross-references them with
+      // row-level presence for the shield-lock/shield-x affordances
+      // (piece 7.4). `hot` is always explicit — the served meta states
+      // the real contract, never a misleading absence. `personal_data`
+      // is a marker: present when true, absent otherwise.
+      ...(phys.fieldSecured === true
+        ? {
+            secured: true,
+            hot: phys.securedHot === true,
+            ...(phys.personalData === true ? { personal_data: true as const } : {}),
+          }
+        : {}),
+      // `@OwnershipEdge` — the ownership edge is a class fact like every
+      // derived prop: served, never authored. The erasure-chain derivation
+      // (piece 9) walks these edges; the FE never consumes them.
+      ...(phys.ownershipEdge !== undefined ? { ownership_edge: phys.ownershipEdge } : {}),
       // `@ReasonOf` reverse facet — the parent column (the watched field)
       // serves the capture binding naming its reason column: writes moving
       // this field are reason-captured through the merged confirm dialog.
@@ -212,9 +229,11 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
             : {}),
         }}
         : {}),
-      // `@WriteOnce` — the lifecycle is a class fact like `managed`/
-      // `system_generated`: served `write_once` derives, never authored.
-      ...(phys.writeOnce === true ? { write_once: true as const } : {}),
+      // writeMode — the lifecycle is a class fact like `managed`/
+      // `system_generated`: served `write_once`/`write_only` derive, never
+      // authored. `"only"` is write-never-read (arch-object-storage lane).
+      ...(phys.writeMode === "once" ? { write_once: true as const } : {}),
+      ...(phys.writeMode === "only" ? { write_only: true as const } : {}),
       // `@ReasonOf` — the binding owns the column's whole served shape:
       // badge rendering of the stored label_key (translated via i18n),
       // write-once lifecycle, hidden-by-default but toggleable, and
@@ -263,11 +282,31 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
           );
         }
       }
-      if (col.options_source !== undefined && !COLUMN_OPTIONS_SOURCES.has(col.options_source)) {
+      if (col.options_source !== undefined && typeof col.options_source === "string" && !COLUMN_OPTIONS_SOURCES.has(col.options_source)) {
         throw new Error(
           `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" options_source "${col.options_source}" is not a declared vocabulary — ` +
-            `one of ${[...COLUMN_OPTIONS_SOURCES].join(", ")}`,
+            `one of ${[...COLUMN_OPTIONS_SOURCES].join(", ")}, or the entity-backed {entity, value_field} client-dictionary shape`,
         );
+      }
+      // Entity-backed client dictionary — shape keys are mandatory and the
+      // vocabulary is CLOSED by construction: the values are rows of the
+      // source entity, a created value would reference a row that does not
+      // exist. Cross-service source existence is not verifiable at
+      // construction — the FE resolution fails closed instead.
+      if (typeof col.options_source === "object" && col.options_source !== null) {
+        const src = col.options_source as { entity?: unknown; value_field?: unknown };
+        if (typeof src.entity !== "string" || src.entity.length === 0 || typeof src.value_field !== "string" || src.value_field.length === 0) {
+          throw new Error(
+            `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" declares an entity-backed options_source without entity/value_field — ` +
+              `both are mandatory (the options are the DISTINCT values of value_field across the rows of entity)`,
+          );
+        }
+        if (col.allow_create === true) {
+          throw new Error(
+            `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" declares allow_create:true on an entity-backed options_source — ` +
+              `the vocabulary is the source entity's rows; a created value would reference a row that does not exist`,
+          );
+        }
       }
       if (
         typeof col.options_source === "string" &&
@@ -511,10 +550,14 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
               `interactive facets (filter_field / control_prop / disabled_when.prop) require a served pivot; only record-reading gates (set/equals/not/values) may use one`,
           );
         }
-        if (dep.filter_field !== undefined && col.type !== "ref") {
+        if (
+          dep.filter_field !== undefined &&
+          col.type !== "ref" &&
+          !(typeof col.options_source === "object" && col.options_source !== null)
+        ) {
           throw new Error(
             `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" declares depends_on.filter_field on type "${col.type}" — ` +
-              `filter_field parametrizes the options /list of a type:"ref" column only`,
+              `filter_field scopes the options of a type:"ref" column (server-side /list filter) or of an entity-backed options_source column (client-side dictionary scoping) — meaningless elsewhere`,
           );
         }
         if (dep.control_prop !== undefined && col.type === "ref") {
@@ -687,19 +730,27 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
             `@ReasonOf derives type:"badge" — the column renders the stored label_key; drop or fix the authored type`,
         );
       }
-      // ── @WriteOnce — the lifecycle is a class fact: authored `write_once`
-      //    is always drift. Composition: `immutable` is strictly stronger
-      //    (frozen after create even when empty), so declaring both is
-      //    contradictory intent — rejected.                               */
+      // ── writeMode — the lifecycles are class facts: authored
+      //    `write_once`/`write_only` is always drift. Composition:
+      //    `immutable` is strictly stronger than write-once (frozen after
+      //    create even when empty), so declaring both is contradictory
+      //    intent — rejected (writeMode:"only" composes instead: immutable
+      //    frozen-after-create + never-read is the coherent 2x2 corner).  */
       if (col.write_once !== undefined) {
         throw new Error(
           `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors write_once — ` +
-            `the lifecycle derives from the entity class (@WriteOnce); never declared by hand`,
+            `the lifecycle derives from the entity class (@Column writeMode); never declared by hand`,
         );
       }
-      if (phys.writeOnce === true && col.immutable !== undefined) {
+      if (col.write_only !== undefined) {
         throw new Error(
-          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors immutable on a @WriteOnce column — ` +
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors write_only — ` +
+            `the lifecycle derives from the entity class (@Column writeMode); never declared by hand`,
+        );
+      }
+      if (phys.writeMode === "once" && col.immutable !== undefined) {
+        throw new Error(
+          `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors immutable on a writeMode:"once" column — ` +
             `immutable is strictly stronger (frozen after create even when empty); the lifecycles contradict — pick one`,
         );
       }
@@ -766,8 +817,38 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
       const physCol = persistence.columns[col.key];
       if (physCol && col.kind === undefined) {
         const physPgType = physCol.pgType ?? physCol.inferredPgType;
+        // FLE class facts are derived, never authored (piece 3.5 — same
+        // doctrine as every derived prop): hand-authoring them is drift.
+        if (
+          (col as { secured?: unknown }).secured !== undefined ||
+          (col as { hot?: unknown }).hot !== undefined ||
+          (col as { personal_data?: unknown }).personal_data !== undefined ||
+          (col as { ownership_edge?: unknown }).ownership_edge !== undefined
+        ) {
+          throw new Error(
+            `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors the secured class fact — ` +
+              `secured/hot/personal_data/ownership_edge derive from the @FieldSecured/@OwnershipEdge declarations, never from authored meta`,
+          );
+        }
+        // FLE query-power enforcement (piece 3.2 ratified): a COLD secured
+        // column is ciphertext at rest — no index, no ILIKE, no ORDER BY
+        // can ever exist for it. Query flags are forced OFF by derivation
+        // (the virtual-column precedent); authoring any of them truthy is
+        // a construction contradiction — boot error at declaration time.
+        const coldSecured = physCol.fieldSecured === true && physCol.securedHot !== true;
+        if (coldSecured) {
+          const contradicted = QUERY_FLAGS.filter((f) => col[f] === true);
+          if (contradicted.length > 0) {
+            throw new Error(
+              `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors ${contradicted.map((f) => `${f}:true`).join(", ")} on a cold secured column — ` +
+                `ciphertext carries no query power; either drop the flag${contradicted.length === 1 ? "" : "s"} or declare @FieldSecured({ hot: true }) (RAM query index)`,
+            );
+          }
+        }
+        const flagDefaultFor = (f: (typeof QUERY_FLAGS)[number]) =>
+          coldSecured ? false : defaultQueryFlag(f, col.key, col.type, physPgType);
         const restated = QUERY_FLAGS.filter(
-          (f) => col[f] !== undefined && col[f] === defaultQueryFlag(f, col.key, col.type, physPgType),
+          (f) => col[f] !== undefined && col[f] === flagDefaultFor(f),
         );
         if (restated.length > 0) {
           throw new Error(
@@ -777,7 +858,7 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
         }
         const flagDefaults: Record<string, boolean> = {};
         for (const f of QUERY_FLAGS)
-          if (col[f] === undefined && !defaultQueryFlag(f, col.key, col.type, physPgType)) flagDefaults[f] = false;
+          if (col[f] === undefined && !flagDefaultFor(f)) flagDefaults[f] = false;
         // An authored `searchable:true` that escapes restatement survives
         // only because the derived default is FALSE — it declares scope
         // the wire allowlist can never admit. Intent contradicting

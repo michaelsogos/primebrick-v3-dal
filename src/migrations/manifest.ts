@@ -14,9 +14,7 @@
  * runtime machine (CI signs with the release key; devs sign with a dev key).
  */
 
-import { createPublicKey, createPrivateKey, sign, verify } from "node:crypto";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
+
 
 export const MANIFEST_FILENAME = "MANIFEST.json";
 export const KEYS_FILENAME = "keys.json";
@@ -55,24 +53,26 @@ export function canonicalJson(value: unknown): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(",")}}`;
 }
 
-export function loadKeyring(keysPath: string): TrustedKey[] {
-  if (!existsSync(keysPath)) return [];
-  const raw = JSON.parse(readFileSync(keysPath, "utf8")) as unknown;
+export async function loadKeyring(keysPath: string): Promise<TrustedKey[]> {
+  const f = Bun.file(keysPath);
+  if (!(await f.exists())) return [];
+  const raw = JSON.parse(await f.text()) as unknown;
   if (!Array.isArray(raw)) throw new ManifestError("keys_invalid", `${keysPath}: expected a JSON array`);
   return raw as TrustedKey[];
 }
 
-export function loadManifest(manifestPath: string): PatchManifest | null {
-  if (!existsSync(manifestPath)) return null;
-  return JSON.parse(readFileSync(manifestPath, "utf8")) as PatchManifest;
+export async function loadManifest(manifestPath: string): Promise<PatchManifest | null> {
+  const f = Bun.file(manifestPath);
+  if (!(await f.exists())) return null;
+  return JSON.parse(await f.text()) as PatchManifest;
 }
 
 /** Verify manifest signature against the keyring (filtered by allowed trust levels). */
-export function verifyManifest(
+export async function verifyManifest(
   manifest: PatchManifest,
   keyring: TrustedKey[],
   allowedTrust: readonly ("release" | "dev")[]
-): TrustedKey {
+): Promise<TrustedKey> {
   const { signature, ...unsigned } = manifest;
   const key = keyring.find(
     (k) => k.key_id === manifest.key_id && allowedTrust.includes(k.trust)
@@ -83,31 +83,48 @@ export function verifyManifest(
       `MANIFEST signed by '${manifest.key_id}' — not in trusted keyring (allowed trust: ${allowedTrust.join(",")})`
     );
   }
-  const pub = createPublicKey({ key: Buffer.from(key.public_key, "base64"), format: "der", type: "spki" });
-  const ok = verify(null, Buffer.from(canonicalJson(unsigned)), pub, Buffer.from(signature, "base64"));
+  const pub = await crypto.subtle.importKey(
+    "spki",
+    Buffer.from(key.public_key, "base64"),
+    { name: "Ed25519" },
+    false,
+    ["verify"]
+  );
+  const ok = await crypto.subtle.verify(
+    { name: "Ed25519" },
+    pub,
+    Buffer.from(signature, "base64"),
+    Buffer.from(canonicalJson(unsigned))
+  );
   if (!ok) throw new ManifestError("manifest_bad_signature", "MANIFEST.json signature verification failed");
   return key;
 }
 
 /** Sign a manifest body (entries already updated) with a PEM/DER private key. */
-export function signManifest(
+export async function signManifest(
   manifest: Omit<PatchManifest, "signature">,
   privateKeyB64: string
-): PatchManifest {
-  const priv = createPrivateKey({ key: Buffer.from(privateKeyB64, "base64"), format: "der", type: "pkcs8" });
-  const signature = sign(null, Buffer.from(canonicalJson(manifest)), priv);
-  return { ...manifest, signature: signature.toString("base64") };
+): Promise<PatchManifest> {
+  const priv = await crypto.subtle.importKey(
+    "pkcs8",
+    Buffer.from(privateKeyB64, "base64"),
+    { name: "Ed25519" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign({ name: "Ed25519" }, priv, Buffer.from(canonicalJson(manifest)));
+  return { ...manifest, signature: Buffer.from(signature).toString("base64") };
 }
 
 /** Resolve manifest + keyring paths for a service's db-meta dir. */
 export function manifestPaths(dbMetaDir: string): { manifestPath: string; keysPath: string } {
   return {
-    manifestPath: join(dbMetaDir, MANIFEST_FILENAME),
-    keysPath: join(dbMetaDir, KEYS_FILENAME),
+    manifestPath: `${dbMetaDir}/${MANIFEST_FILENAME}`,
+    keysPath: `${dbMetaDir}/${KEYS_FILENAME}`,
   };
 }
 
 /** Write manifest (used by compare/sign tooling). */
-export function writeManifest(manifestPath: string, manifest: PatchManifest): void {
-  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+export async function writeManifest(manifestPath: string, manifest: PatchManifest): Promise<void> {
+  await Bun.write(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 }
