@@ -183,6 +183,7 @@ function splitTupleBody(body: string): string[] {
 /** Yield each top-level `(...)` tuple body after `from`, stopping at `;` — string-literal aware. */
 function* valueTuples(raw: string, from: number): Generator<string> {
   let i = from;
+  let yielded = false;
   while (i < raw.length && raw[i] !== ";") {
     if (raw[i] === "-" && raw[i + 1] === "-") {
       while (i < raw.length && raw[i] !== "\n") i++;
@@ -205,9 +206,50 @@ function* valueTuples(raw: string, from: number): Generator<string> {
         j++;
       }
       yield raw.slice(i + 1, j - 1);
+      yielded = true;
       i = j;
+    } else if (yielded && raw[i] !== "," && !/\s/.test(raw[i]!)) {
+      // after the first tuple only commas/whitespace/comments legitimately
+      // continue the VALUES list — anything else (ON CONFLICT, RETURNING, a
+      // keyword) ends it; its parenthesized fragments are NOT value tuples
+      return;
     } else i++;
   }
+}
+
+/** Depth-aware variant of splitTupleBody — commas nested inside function
+ *  calls / sub-expressions do NOT split. Use for value expressions. */
+function splitTopLevel(body: string): string[] {
+  const cols: string[] = [];
+  let cur = "";
+  let inStr = false;
+  let depth = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    if (inStr) {
+      cur += ch;
+      if (ch === "'") {
+        if (body[i + 1] === "'") {
+          cur += "'";
+          i++;
+        } else inStr = false;
+      }
+    } else if (ch === "'") {
+      inStr = true;
+      cur += ch;
+    } else if (ch === "(") {
+      depth++;
+      cur += ch;
+    } else if (ch === ")") {
+      depth--;
+      cur += ch;
+    } else if (ch === "," && depth === 0) {
+      cols.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  cols.push(cur);
+  return cols;
 }
 
 /** Strip a SQL string literal — `'it''s'` → `it's`; returns null for non-literals. */
@@ -276,6 +318,138 @@ async function assertSeedAuditTrail(client: PoolClient, f: PatchFile): Promise<v
   if (missing.length) {
     throw new Error(
       `db-migration: ${f.filename} seeds auditable table(s) ${missing.join(", ")} without an audit trail — SQL seeds bypass the DAL so @AuditTrail never fires; add the <table>_audit INSERT rows or opt out with '-- pb:no-audit-trail'`,
+    );
+  }
+}
+
+/**
+ * uuid-v7 PRIMARY KEY enforcement — SQL patches bypass the DAL, so the
+ * uuid-v7 border guard never fires for them (the december 9 incident: v4
+ * literals pasted into seed patches twice in eighteen days, undoing the
+ * november eradication). A patch INSERTing into a table whose PRIMARY KEY
+ * is uuid-typed must carry only v7 identities in PK position: a v7 literal,
+ * or a correct-generation call (`uuidv7()`, `uuid_generate_v7()`). Anything
+ * else — v4 literals, `gen_random_uuid()` (v4 by definition), unknown
+ * expressions, bare positional INSERTs the engine cannot verify — fails the
+ * patch before any of its SQL executes. No opt-out pragma: there is no
+ * legal v4 primary key — an escape hatch would be a bug factory.
+ * Business (non-PK) uuid columns are NEVER checked. Tables without uuid-PK
+ * catalog rows are exempt (the table may not exist yet — nothing to
+ * enforce against). INSERT…SELECT copies of existing columns are accepted:
+ * copying preserves an existing identity, it does not mint a new one.
+ */
+const INSERT_COLS =
+  /\bINSERT\s+INTO\s+"?(\w+)"?\s*\.\s*"?(\w+)"?\s*\(([^)]*)\)\s*(VALUES|SELECT)\b/gi;
+const INSERT_BARE = /\bINSERT\s+INTO\s+"?(\w+)"?\s*\.\s*"?(\w+)"?\s*VALUES\b/gi;
+const UUID_CANONICAL = /^[0-9a-f]{8}-[0-9a-f]{4}-([0-9a-f])[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_V7_GENERATOR = /^(?:"?\w+"?\.)?(uuidv7|uuid_generate_v7)\s*\(\s*\)$/i;
+const COLUMN_REF = /^"?[a-zA-Z_]\w*"?(?:\."?[a-zA-Z_]\w*"?)?$/;
+
+/** Extract the SELECT list text starting after the SELECT keyword — scans
+ *  to the depth-0 FROM keyword, `;`, or end; string/paren aware. */
+function scanSelectList(raw: string, from: number): string {
+  let depth = 0;
+  let inStr = false;
+  let i = from;
+  while (i < raw.length) {
+    const ch = raw[i]!;
+    if (inStr) {
+      if (ch === "'") {
+        if (raw[i + 1] === "'") i++;
+        else inStr = false;
+      }
+    } else if (ch === "'") inStr = true;
+    else if (ch === "(") depth++;
+    else if (ch === ")") depth--;
+    else if (depth === 0) {
+      if (ch === ";") break;
+      if ((ch === "f" || ch === "F") && /^from[\s(]/i.test(raw.slice(i, i + 5))) {
+        const prev = raw[i - 1];
+        if (!prev || !/\w/.test(prev)) break;
+      }
+    }
+    i++;
+  }
+  return raw.slice(from, i);
+}
+
+/** Classify one PK-position value expression — null means acceptable. */
+function pkExprViolation(exprRaw: string, acceptColumnRef: boolean): string | null {
+  let e = exprRaw.trim();
+  while (/::\s*("?\w+"?\.)?"?\w+"?\s*$/i.test(e))
+    e = e.replace(/::\s*("?\w+"?\.)?"?\w+"?\s*$/i, "").trim();
+  const lit = unquote(e);
+  if (lit !== null) {
+    const m = UUID_CANONICAL.exec(lit);
+    if (!m) return `literal '${lit.slice(0, 36)}' is not a canonical uuid`;
+    if (m[1]!.toLowerCase() !== "7") return `uuid v${m[1]} literal '${lit}'`;
+    return null;
+  }
+  if (UUID_V7_GENERATOR.test(e)) return null;
+  if (acceptColumnRef && COLUMN_REF.test(e)) return null;
+  return `unverifiable expression '${e.slice(0, 40)}'`;
+}
+
+async function assertUuidV7PrimaryKey(client: PoolClient, f: PatchFile): Promise<void> {
+  type Insert =
+    | { fq: string; cols: string[]; kind: "values"; at: number }
+    | { fq: string; cols: string[]; kind: "select"; at: number }
+    | { fq: string; cols: null; kind: "bare"; at: number };
+  const inserts: Insert[] = [];
+  INSERT_COLS.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = INSERT_COLS.exec(f.raw))) {
+    const fq = `${m[1]!.toLowerCase()}.${m[2]!.toLowerCase()}`;
+    const cols = m[3]!.split(",").map((c) => c.trim().replace(/^"|"$/g, "").toLowerCase());
+    inserts.push({ fq, cols, kind: m[4]!.toLowerCase() === "values" ? "values" : "select", at: INSERT_COLS.lastIndex } as Insert);
+  }
+  INSERT_BARE.lastIndex = 0;
+  while ((m = INSERT_BARE.exec(f.raw)))
+    inserts.push({ fq: `${m[1]!.toLowerCase()}.${m[2]!.toLowerCase()}`, cols: null, kind: "bare", at: INSERT_BARE.lastIndex });
+  if (!inserts.length) return;
+
+  const names = [...new Set(inserts.map((x) => x.fq))];
+  const probe = await client.query<{ table_name: string; attname: string; data_type: string }>(
+    `SELECT a AS table_name, att.attname AS attname, typ.typname AS data_type
+     FROM unnest($1::text[]) AS a
+     JOIN pg_class c ON c.oid = to_regclass(a)
+     JOIN pg_constraint con ON con.conrelid = c.oid AND con.contype = 'p'
+     JOIN pg_attribute att ON att.attrelid = c.oid AND att.attnum = ANY(con.conkey)
+     JOIN pg_type typ ON typ.oid = att.atttypid`,
+    [names],
+  );
+  const uuidPkCols = new Map<string, string[]>();
+  for (const r of probe.rows) {
+    if (r.data_type !== "uuid") continue;
+    const list = uuidPkCols.get(r.table_name) ?? [];
+    list.push(r.attname.toLowerCase());
+    uuidPkCols.set(r.table_name, list);
+  }
+
+  const bad: string[] = [];
+  for (const ins of inserts) {
+    const pkCols = uuidPkCols.get(ins.fq);
+    if (!pkCols?.length) continue; // no uuid-PK catalog rows — exempt
+    if (ins.cols === null) {
+      bad.push(`${ins.fq} — bare positional INSERT cannot be verified against the uuid-PK contract; write the explicit column list`);
+      continue;
+    }
+    const exprRows: string[][] =
+      ins.kind === "values"
+        ? [...valueTuples(f.raw, ins.at)].map((body) => splitTopLevel(body))
+        : [splitTopLevel(scanSelectList(f.raw, ins.at))];
+    for (const pkCol of pkCols) {
+      const idx = ins.cols.indexOf(pkCol);
+      if (idx < 0) continue; // PK column not written — default/copy elsewhere, nothing to check
+      for (const exprs of exprRows) {
+        const violation = pkExprViolation(exprs[idx] ?? "", ins.kind === "select");
+        if (violation) bad.push(`${ins.fq} column '${pkCol}' — ${violation}`);
+      }
+    }
+  }
+  if (bad.length) {
+    throw new Error(
+      `db-migration: ${f.filename} writes non-v7/unverifiable uuid(s) in PRIMARY KEY position: ${bad.join("; ")} — uuid v7 identities are mandatory in PK position (v7 literal or uuidv7()/uuid_generate_v7()); patches bypass the DAL uuid-v7 border guard, so the engine refuses the patch before any SQL executes`,
     );
   }
 }
@@ -499,6 +673,7 @@ export async function runMigrations(opts: MigrationEngineOptions): Promise<Migra
       const startedAt = Date.now();
       try {
         assertTranslationKeyGrammar(f);
+        await assertUuidV7PrimaryKey(client, f);
         if (!f.noAuditTrail) await assertSeedAuditTrail(client, f);
         const segments = parsePatchSegments(f.raw);
         const atomic = segments.length === 1 && segments[0]!.kind === "tx";
