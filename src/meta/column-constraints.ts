@@ -1268,6 +1268,27 @@ function enforceIdentityColumnContract(
     columns[dfIdx] = { ...dfCol, sticky: true, hideable: false };
   }
 
+  // ── pinned-identity visibility contract (R7.3 — user directive 2026-12-27)
+  // The forbidden triple, measured live in the R7.2 fileMeta incident: a
+  // column ending up sticky:true + hideable:false + default_visible:false is
+  // a NEVER-VISIBLE, NEVER-TOGGLEABLE identity — the pin exists in the
+  // chrome but the user can neither see the column nor bring it back. The
+  // triple can arise authored OR derived (the pin injection above forces
+  // sticky/hideable without touching default_visible) — one sweep after
+  // every derivation covers both. The uid is NOT in violation: it is
+  // sticky + hidden-by-default but always user-toggleable (hideable is
+  // never false). Remedy vocabulary in the throw: make it visible by
+  // default, or unpin it (the pin belongs to the visible identity).
+  for (const c of columns) {
+    if (c.sticky === true && c.hideable === false && c.default_visible === false) {
+      throw new Error(
+        `withColumnConstraints[${entityClassName}]: column "${c.key}" is a pinned identity (sticky:true + hideable:false) ` +
+          `but default_visible:false — a pinned identity column must be visible by default; ` +
+          `drop default_visible:false, or unpin the column, or pin a different identity column`,
+      );
+    }
+  }
+
   // ── display_field write-contract convention ────────────────────────
   // The display name is the entity's user-authored identity — every
   // display_field inherits the write contract by being the display_field:
