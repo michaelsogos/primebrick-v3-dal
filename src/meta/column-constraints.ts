@@ -1280,6 +1280,7 @@ function enforceIdentityColumnContract(
   // never false). Remedy vocabulary in the throw: make it visible by
   // default, or unpin it (the pin belongs to the visible identity).
   for (const c of columns) {
+    // standards-exempt: column-flag-defaults — constraint enforcement must read the three flags INDEPENDENTLY: the composite UX accessors (isColumnVisible et al.) cannot be decomposed back into per-flag facts (a non-hideable column is always visible in composite semantics, which would make the forbidden triple undetectable)
     if (c.sticky === true && c.hideable === false && c.default_visible === false) {
       throw new Error(
         `withColumnConstraints[${entityClassName}]: column "${c.key}" is a pinned identity (sticky:true + hideable:false) ` +
