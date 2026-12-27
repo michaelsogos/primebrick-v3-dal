@@ -39,6 +39,9 @@ class FakeClient {
   configEntries: Record<string, string> | null = {};
   /** audit-table twins that exist in the catalog (`schema.table_audit`) */
   auditTables = new Set<string>();
+  /** uuid-typed PRIMARY KEY columns that exist in the catalog:
+   *  `schema.table` → array of `{ attname, data_type }` covering every PK column. */
+  pkColumns = new Map<string, { attname: string; data_type: string }[]>();
   /** patch_name → throw on first/always attempt */
   failOn: Record<string, string | undefined> = {};
   throwOnce = new Set<string>();
@@ -66,6 +69,16 @@ class FakeClient {
     if (/^SET /.test(t) || /SET LOCAL/.test(t))
       return { rows: [], rowCount: 0 };
 
+    if (/pg_constraint/.test(t)) {
+      // uuid-v7-PK probe: unnest($1::text[]) carries the seed-target fq names —
+      // rows cover the PK columns of tables known to the fake catalog.
+      const names = Array.isArray(params?.[0]) ? (params[0] as string[]) : [];
+      const rows: { table_name: string; attname: string; data_type: string }[] = [];
+      for (const fq of names)
+        for (const col of this.pkColumns.get(fq) ?? [])
+          rows.push({ table_name: fq, attname: col.attname, data_type: col.data_type });
+      return { rows, rowCount: rows.length };
+    }
     if (/to_regclass/.test(t)) {
       // seed-audit-trail probe: unnest($1::text[]) carries the audit fq names
       if (Array.isArray(params?.[0])) {
@@ -743,5 +756,98 @@ ALTER TABLE t ADD COLUMN y int;`,
     const { options } = opts(c, { firstBoot: undefined });
     const r2 = await runMigrations(options);
     expect(r2.applied).toEqual([]);
+  });
+});
+
+describe("uuid-v7 primary-key seed enforcement (security lane slice-1 spec)", () => {
+  // Ratified contract (user directive 2026-12-27): a patch INSERTing into a table whose
+  // PRIMARY KEY is uuid-typed must carry only v7 identities in PK position — v7 literals
+  // or correct-generation calls. Anything else fails pre-SQL, whoever wrote the patch.
+  // Business (non-PK) uuid columns are NEVER checked. Tables without uuid PK are exempt.
+  const V4 = "3f8a2c1e-9b4d-4e7a-8c5f-1a2b3c4d5e6f"; // version nibble '4'
+  const V7 = "018f2c1e-9b4d-7e7a-8c5f-1a2b3c4d5e6f"; // version nibble '7'
+  const uuidPk = () => {
+    const c = new FakeClient();
+    c.pkColumns.set("test.widgets", [{ attname: "uuid", data_type: "uuid" }]);
+    return c;
+  };
+  const seed = (valueExpr: string, extraCols = "") =>
+    `INSERT INTO test.widgets (uuid, name${extraCols}) VALUES (${valueExpr}, 'a'${extraCols ? ", NULL" : ""});`;
+
+  it("v4 uuid literal in uuid-PK position → failed pre-SQL, nothing executes", async () => {
+    writePatch("20260101000000_seed", seed(`'${V4}'`));
+    await writeManifestAndKeys(["20260101000000_seed"]);
+    const c = uuidPk();
+    const res = await runMigrations(opts(c).options);
+    expect(res.applied).toEqual([]);
+    expect(res.failed[0]?.error).toMatch(/uuid v7|uuidv7/i);
+    expect(res.failed[0]?.error).toContain("test.widgets");
+    expect(
+      c.queries.some((q) => /INSERT INTO test\.widgets/.test(q.text)),
+    ).toBe(false);
+  });
+
+  it("v7 uuid literal in uuid-PK position → applied", async () => {
+    writePatch("20260101000000_seed", seed(`'${V7}'`));
+    await writeManifestAndKeys(["20260101000000_seed"]);
+    const c = uuidPk();
+    const res = await runMigrations(opts(c).options);
+    expect(res.applied).toEqual(["20260101000000_seed"]);
+  });
+
+  it("uuidv7() call in uuid-PK position → applied (correct generation)", async () => {
+    writePatch("20260101000000_seed", seed("uuidv7()"));
+    await writeManifestAndKeys(["20260101000000_seed"]);
+    const c = uuidPk();
+    const res = await runMigrations(opts(c).options);
+    expect(res.applied).toEqual(["20260101000000_seed"]);
+  });
+
+  it("uuid_generate_v7() extension call → applied", async () => {
+    writePatch("20260101000000_seed", seed("uuid_generate_v7()"));
+    await writeManifestAndKeys(["20260101000000_seed"]);
+    const c = uuidPk();
+    const res = await runMigrations(opts(c).options);
+    expect(res.applied).toEqual(["20260101000000_seed"]);
+  });
+
+  it("gen_random_uuid() in uuid-PK position → failed (v4 by definition)", async () => {
+    writePatch("20260101000000_seed", seed("gen_random_uuid()"));
+    await writeManifestAndKeys(["20260101000000_seed"]);
+    const c = uuidPk();
+    const res = await runMigrations(opts(c).options);
+    expect(res.applied).toEqual([]);
+    expect(res.failed[0]?.error).toMatch(/uuid v7|uuidv7|gen_random_uuid/i);
+  });
+
+  it("v4 literal in a BUSINESS uuid column (non-PK) → applied, never checked", async () => {
+    writePatch(
+      "20260101000000_seed",
+      `INSERT INTO test.widgets (uuid, name, ext_ref) VALUES ('${V7}', 'a', '${V4}');`,
+    );
+    await writeManifestAndKeys(["20260101000000_seed"]);
+    const c = uuidPk();
+    const res = await runMigrations(opts(c).options);
+    expect(res.applied).toEqual(["20260101000000_seed"]);
+  });
+
+  it("seed into a table with NO uuid-PK catalog rows → never checked, applied", async () => {
+    writePatch(
+      "20260101000000_seed",
+      `INSERT INTO test.legacy (uuid, name) VALUES ('${V4}', 'a');`,
+    );
+    await writeManifestAndKeys(["20260101000000_seed"]);
+    const c = new FakeClient(); // empty catalog — no PK metadata for test.legacy
+    const res = await runMigrations(opts(c).options);
+    expect(res.applied).toEqual(["20260101000000_seed"]);
+  });
+
+  it("unknown non-literal expression in uuid-PK position → failed (fail-closed)", async () => {
+    writePatch("20260101000000_seed", seed("my_custom_gen()"));
+    await writeManifestAndKeys(["20260101000000_seed"]);
+    const c = uuidPk();
+    const res = await runMigrations(opts(c).options);
+    expect(res.applied).toEqual([]);
+    expect(res.failed[0]?.error).toMatch(/uuid v7|uuidv7/i);
   });
 });
