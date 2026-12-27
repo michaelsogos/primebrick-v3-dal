@@ -631,6 +631,7 @@ describe("uom + unsigned constraints", () => {
 		const meta = pricedMeta([{ uom: { kind: "custom", field: "qty_uom", source: "nope" as never } }]);
 		expect(() => withColumnConstraints(meta, CcPricedEntity)).toThrow(/no valid source/);
 		const ok = pricedMeta([
+			{},
 			{ key: "qty", type: "number", uom: { kind: "custom", field: "qty_uom", source: { entity: "uom" } } },
 		]);
 		expect(() => withColumnConstraints(ok, CcPricedEntity)).not.toThrow();
@@ -1013,7 +1014,13 @@ describe("withColumnConstraints — @Ref decorator → served-meta ref", () => {
     const meta: EntityMeta = {
       entity: "cc_ref_domain", translation_key: "cc_ref_domain", uid: "uuid",
       display_field: "address_uuid",
-      columns: [{ key: "uuid", label_key: "x", type: "text" }],
+      columns: [
+        { key: "uuid", label_key: "x", type: "text" },
+        // the R7.3 pin contract: the display_field is authored explicit and
+        // visible — auto-derived columns are hidden by default and a hidden
+        // pinned identity is the forbidden triple
+        { key: "address_uuid", label_key: "x", order: 5 } as never,
+      ],
     };
     const out = withColumnConstraints(meta, CcRefDomainEntity);
     const addr = out.columns.find((c) => c.key === "address_uuid");
@@ -1757,3 +1764,55 @@ describe("@ReasonOf served-meta derivation", () => {
     expect(out.columns.find((c) => c.key === "deleted_at_reason")!.default_visible).toBe(true);
   });
 });
+
+describe("pinned-identity visibility contract (R7.3 — user directive 2026-12-27)", () => {
+  @Entity("cc_pin", "job")
+  class CcPinEntity {
+    @Key() id!: bigint;
+    @Unique() uuid!: UUID;
+    @Column({ length: 200, nullable: false }) name!: string;
+    @Column({ nullable: false }) path_key!: string;
+  }
+
+  const pinMeta = (): EntityMeta => ({
+    entity: "cc_pin",
+    translation_key: "cc_pin",
+    uid: "uuid",
+    display_field: "name",
+    columns: [
+      { key: "name", label_key: "x.name", type: "text", order: 10 },
+      { key: "path_key", label_key: "x.path_key", type: "text", order: 20 },
+    ],
+  });
+
+  it("throws on the AUTHORED forbidden triple — sticky:true + hideable:false + default_visible:false", () => {
+    const meta = pinMeta();
+    meta.columns[0] = { ...meta.columns[0]!, sticky: true, hideable: false, default_visible: false } as never;
+    expect(() => withColumnConstraints(meta, CcPinEntity)).toThrow(/pinned identity|sticky.*hideable.*default_visible/i);
+  });
+
+  it("throws on the DERIVED forbidden triple — pin lands on a default_visible:false display_field", () => {
+    // the exact R7.2 fileMeta incident shape: no pin declared anywhere, the
+    // display_field column is authored default_visible:false — the derived
+    // pin would create a never-visible, never-toggleable identity column
+    const meta = pinMeta();
+    meta.columns[0] = { ...meta.columns[0]!, default_visible: false } as never;
+    expect(() => withColumnConstraints(meta, CcPinEntity)).toThrow(/pinned identity|sticky.*hideable.*default_visible/i);
+  });
+
+  it("passes when the pinned identity is visible by default (the sane contract)", () => {
+    const meta = pinMeta();
+    meta.columns[0] = { ...meta.columns[0]!, sticky: true, hideable: false } as never;
+    expect(() => withColumnConstraints(meta, CcPinEntity)).not.toThrow();
+  });
+
+  it("passes when a sticky non-pinned column is hidden by default — the uid shape (sticky, toggleable)", () => {
+    // uid is sticky:true + default_visible:false but NEVER hideable:false —
+    // the combination is legal because the user can always bring it back
+    const out = withColumnConstraints(pinMeta(), CcPinEntity);
+    const uid = out.columns.find((c) => c.key === "uuid");
+    expect(uid).toMatchObject({ sticky: true, default_visible: false });
+    expect(uid?.hideable).not.toBe(false);
+  });
+});
+
