@@ -327,6 +327,7 @@ export {
   deriveListWireSets,
   type EntityService,
   type EntityServiceConfig,
+  type EntityGetOptions,
   type EntityListQuery,
   type EntityListResult,
   type EntityAction,
