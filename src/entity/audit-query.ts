@@ -23,6 +23,11 @@ export type AuditQueryable = Pick<Repository, "findByPage">;
 export interface AuditPageOptions {
   /** e.g. "customers_audit" — the partition parent table name. */
   tableName: string;
+  /** The audited entity's own resolved schema — the trail lives beside the
+   *  entity (ratified 2026-12-30). When present the audit table reference is
+   *  qualified with it verbatim; when absent the legacy AuditLogEntity-schema
+   *  resolution applies (correct for domain entities — identical there). */
+  tableSchema?: string;
   entityUuid: string;
   page: number;
   limit: number;
@@ -68,7 +73,7 @@ export async function findAuditPage(
   opts: AuditPageOptions,
 ): Promise<AuditPageResult> {
   const auditMeta = getEntityPersistenceMeta(AuditLogEntity);
-  const baseRef = `${quoteIdent(auditMeta.tableSchema)}.${quoteIdent(opts.tableName)}`;
+  const baseRef = `${quoteIdent(opts.tableSchema ?? auditMeta.tableSchema)}.${quoteIdent(opts.tableName)}`;
   const { joins, projections } = buildAuditTrailJoins(
     AuditLogEntity,
     UserProfileRefEntity,
@@ -95,7 +100,7 @@ export async function findAuditPage(
         Filter.fieldValue(field(AuditLogEntity, "entity_uuid"), "=", opts.entityUuid),
       ],
       sorting: [Sort.by(field(AuditLogEntity, "changed_at"), "DESC")],
-      tableName: opts.tableName,
+      tableName: opts.tableSchema ? `${opts.tableSchema}.${opts.tableName}` : opts.tableName,
       joins,
     } as never,
   );

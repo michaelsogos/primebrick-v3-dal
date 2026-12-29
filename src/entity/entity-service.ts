@@ -61,6 +61,7 @@ import { lookupEntityService, registerEntityService, entityApiName } from "./ent
 import { AuditLogEntity } from "../audit/audit-log-entity.js";
 import { UserProfileRefEntity } from "../entities/user-profile-ref-entity.js";
 import { ServiceRegistryRefEntity } from "../entities/service-registry-ref-entity.js";
+import { MachineProfileRefEntity } from "../entities/machine-profile-ref-entity.js";
 import { isAuditableEntity } from "../repository/repository.js";
 import {
   AuditableFieldType,
@@ -418,7 +419,24 @@ const ACTOR_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 async function resolveActorName(repo: Repository, actor: string): Promise<string | null> {
   if (actorNameCache.has(actor)) return actorNameCache.get(actor)!;
   let name: string | null;
-  if (!ACTOR_UUID_RE.test(actor)) {
+  if (actor.startsWith("machine:")) {
+    // R3 machine rung — the namespaced machine actor resolves through the
+    // platform machine registry, exactly like a bare uuid resolves through
+    // user_profiles. Miss (revoked/hard-deleted machine) degrades to null
+    // — the audit read-time COALESCE keeps the raw actor visible.
+    try {
+      const rows = (await repo.findAll(
+        MachineProfileRefEntity,
+        [Project.field(field(MachineProfileRefEntity, "name" as never))],
+        {
+          filters: [Filter.fieldValue(field(MachineProfileRefEntity, "uuid" as never), "=", actor.slice("machine:".length))],
+        },
+      )) as unknown as { name?: string | null }[];
+      name = rows[0]?.name ?? null;
+    } catch {
+      name = null;
+    }
+  } else if (!ACTOR_UUID_RE.test(actor)) {
     name = actor;
   } else {
     try {
@@ -649,7 +667,13 @@ export function makeTableAuditPort(repo: Repository): AuditPort {
           delta: params.delta,
         },
         {
-          tableName: `${params.tableName}_audit`,
+          // Schema-qualified override when the caller carries the audited
+          // entity's schema (ratified 2026-12-30 — the trail lives beside
+          // the entity): qualifiedTableRef in the write path emits the
+          // dotted form verbatim. Bare form unchanged for legacy callers.
+          tableName: params.tableSchema
+            ? `${params.tableSchema}.${params.tableName}_audit`
+            : `${params.tableName}_audit`,
           // RETURNING projects the audit row's own uuid PK (the surrogate
           // `id` was eradicated — `entity_id` may be absent post-migration)
           // plus `changed_at`: stamped via the DAL_NOW sentinel (DB clock),
@@ -1096,6 +1120,7 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
           // `<col>_name` display and the `<col>_ref_entity|_ref_key`
           // lazy-ref verdicts (match-driven, NULL when no join resolves).
           serviceEntity: ServiceRegistryRefEntity,
+          machineEntity: MachineProfileRefEntity,
         }) as JoinExpr[])
       : []),
     ...(clonable && selfDisplaySql && !selfDisplaySecured
@@ -2006,6 +2031,9 @@ export function makeEntityService<TEntity extends Record<string, unknown>>(
     async audit(uuid, page, limit) {
       const r = await findAuditPage(repo, {
         tableName: auditTable,
+        // The trail lives beside the entity — read it where it was written:
+        // the audited entity's own resolved schema (ratified 2026-12-30).
+        tableSchema: meta.tableSchema,
         entityUuid: uuid,
         page: coercePositiveInt(page, "page", 1),
         limit: coercePageSize(limit, "limit", 25),
