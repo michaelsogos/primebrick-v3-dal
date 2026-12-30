@@ -44,8 +44,15 @@ export class ManifestError extends Error {
   }
 }
 
-/** Stable JSON: object keys sorted recursively so signatures are deterministic. */
+/** Stable JSON: object keys sorted recursively so signatures are deterministic.
+ *  BigInt serializes as its decimal digits — the same canonical form the
+ *  ext-json wire gives the same integer (42n → "42", exactly like the number
+ *  42). This makes the canonical representation integer-type-agnostic: a
+ *  payload signed before crossing the ext-json boundary (where every integer
+ *  revives as bigint) verifies identically after — the wave-3 certification
+ *  enrollment depends on this coherence. */
 export function canonicalJson(value: unknown): string {
+  if (typeof value === "bigint") return value.toString();
   if (value === null || typeof value !== "object") return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   const o = value as Record<string, unknown>;
