@@ -416,7 +416,7 @@ export interface EntityService<TEntity> {
  *  null (the read path falls back there — orphan actors stay orphans). */
 const actorNameCache = new Map<string, string | null>();
 const ACTOR_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-async function resolveActorName(repo: Repository, actor: string): Promise<string | null> {
+export async function resolveActorName(repo: Repository, actor: string): Promise<string | null> {
   if (actorNameCache.has(actor)) return actorNameCache.get(actor)!;
   let name: string | null;
   if (actor.startsWith("machine:")) {

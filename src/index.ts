@@ -325,6 +325,7 @@ export {
 export {
   makeEntityService,
   makeTableAuditPort,
+  resolveActorName,
   deriveListWireSets,
   type EntityService,
   type EntityServiceConfig,
