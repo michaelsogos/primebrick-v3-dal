@@ -298,6 +298,14 @@ export interface AuditPort {
 export type AuditParams = {
   entityClassName: string;
   tableName: string;
+  /** The audited entity's own resolved schema — the audit trail lives BESIDE
+   *  the entity by doctrine (user-ratified 2026-12-30, option A): shared
+   *  `public` entities keep a single shared history, never one fragment per
+   *  writing service. When present, the audit table override is emitted
+   *  schema-qualified; when absent the legacy entity-schema resolution
+   *  applies (correct for domain entities, whose schema IS the service
+   *  primary — the resolution is then identical). */
+  tableSchema?: string;
   /** Legacy surrogate `id` of the audited row — null once the entity has
    *  migrated to a uuid primary key (its `*_audit` table drops the column). */
   entityId: bigint | null;
