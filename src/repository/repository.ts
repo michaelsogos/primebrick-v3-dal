@@ -30,7 +30,8 @@ import {
 
 import type { FieldProjector, FieldRef, FilterExpr, JoinExpr, SortingExpr } from "../query/dsl.js";
 import { field, Filter } from "../query/dsl.js";
-import { buildSelectQuery, buildVectorSearchQuery, quoteIdent } from "../query/query-builder.js";
+import { buildSelectQuery, buildVectorSearchQuery, quoteIdent,
+  qualifiedTableRef } from "../query/query-builder.js";
 import { createStream } from "../query/streaming.js";
 import { SequenceCounterEntity } from "../entities/sequence-counter-entity.js";
 import { SequenceEntity } from "../entities/sequence-entity.js";
@@ -1005,7 +1006,7 @@ export class Repository {
 
   async count(entity: EntityClass, options?: { tableName?: string }): Promise<bigint> {
     const table = options?.tableName
-      ? `${quoteIdent(getEntityPersistenceMeta(entity).tableSchema)}.${quoteIdent(options.tableName)}`
+      ? qualifiedTableRef(getEntityPersistenceMeta(entity).tableSchema, options.tableName)
       : getQualifiedTableName(entity);
     const r = await this.db.query<{ n: bigint }>(`SELECT COUNT(*) AS n FROM ${table}`, []);
     return r.rows?.[0]?.n ?? 0n;
@@ -2161,7 +2162,7 @@ export class Repository {
   ): Promise<TResult> {
     const meta = getEntityPersistenceMeta(entity);
     const table = options.tableName
-      ? `${quoteIdent(meta.tableSchema)}.${quoteIdent(options.tableName)}`
+      ? qualifiedTableRef(meta.tableSchema, options.tableName)
       : getQualifiedTableName(entity);
     const pk = findPkColumn(meta);
     const auditable = isAuditableEntity(meta);
@@ -2449,6 +2450,12 @@ SELECT ins.* FROM ins WHERE NOT EXISTS (SELECT 1 FROM raised)`;
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
+        // The audit trail lives BESIDE the audited entity (ratified
+        // 2026-12-30): the entity's own resolved schema — public for shared
+        // entities (one shared history, never per-service fragments), the
+        // service primary for domain entities (identical to the legacy
+        // resolution there — zero behavior change on that plane).
+        tableSchema: meta.tableSchema,
         entityId,
         entityUuid,
         action: AuditAction.INSERT,
@@ -3880,6 +3887,12 @@ SELECT * FROM upd`;
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
+        // The audit trail lives BESIDE the audited entity (ratified
+        // 2026-12-30): the entity's own resolved schema — public for shared
+        // entities (one shared history, never per-service fragments), the
+        // service primary for domain entities (identical to the legacy
+        // resolution there — zero behavior change on that plane).
+        tableSchema: meta.tableSchema,
         entityId,
         entityUuid,
         action: AuditAction.UPDATE,
@@ -4044,6 +4057,12 @@ SELECT * FROM w`;
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
+        // The audit trail lives BESIDE the audited entity (ratified
+        // 2026-12-30): the entity's own resolved schema — public for shared
+        // entities (one shared history, never per-service fragments), the
+        // service primary for domain entities (identical to the legacy
+        // resolution there — zero behavior change on that plane).
+        tableSchema: meta.tableSchema,
         entityId,
         entityUuid,
         action: AuditAction.SOFT_DELETE,
@@ -4208,6 +4227,12 @@ SELECT * FROM w`;
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
+        // The audit trail lives BESIDE the audited entity (ratified
+        // 2026-12-30): the entity's own resolved schema — public for shared
+        // entities (one shared history, never per-service fragments), the
+        // service primary for domain entities (identical to the legacy
+        // resolution there — zero behavior change on that plane).
+        tableSchema: meta.tableSchema,
         entityId,
         entityUuid,
         action: AuditAction.RESTORE,
@@ -4343,6 +4368,12 @@ SELECT * FROM w`;
       options.audit.writeAudit({
         entityClassName: meta.entityClassName,
         tableName: meta.tableName,
+        // The audit trail lives BESIDE the audited entity (ratified
+        // 2026-12-30): the entity's own resolved schema — public for shared
+        // entities (one shared history, never per-service fragments), the
+        // service primary for domain entities (identical to the legacy
+        // resolution there — zero behavior change on that plane).
+        tableSchema: meta.tableSchema,
         entityId,
         entityUuid,
         action: AuditAction.HARD_DELETE,
@@ -4695,7 +4726,7 @@ SELECT * FROM w`;
     }
 
     const table = options.tableName
-      ? `${quoteIdent(meta.tableSchema)}.${quoteIdent(options.tableName)}`
+      ? qualifiedTableRef(meta.tableSchema, options.tableName)
       : getQualifiedTableName(entity);
     const pk = findPkColumn(meta);
     const auditable = isAuditableEntity(meta);

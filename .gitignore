@@ -33,3 +33,6 @@ test/.env.test
 
 # TypeScript incremental build info
 *.tsbuildinfo
+
+# node compile cache — rumore runtime, mai contenuto
+node-compile-cache/

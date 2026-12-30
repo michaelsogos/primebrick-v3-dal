@@ -70,10 +70,30 @@ function fleAssertNoSecuredQueryRefs(
   }
 }
 
+/**
+ * Resolves a table-name override to its qualified reference. The override may
+ * be schema-qualified (`schema.table` — dotted, one dot): the parts are then
+ * quoted verbatim and the entity's own schema resolution is bypassed — the
+ * audit-trail machinery relies on this, since the audit table lives in the
+ * AUDITED entity's schema (user-ratified 2026-12-30), not in the schema of
+ * the schema-less AuditLogEntity class the query is issued through. A bare
+ * override keeps the legacy behavior: qualified with the entity's resolved
+ * schema (correct for domain entities — their schema IS the resolution).
+ */
+export function qualifiedTableRef(fallbackSchema: string, tableNameOverride: string): string {
+  const dot = tableNameOverride.indexOf(".");
+  if (dot > 0) {
+    const schema = tableNameOverride.slice(0, dot);
+    const table = tableNameOverride.slice(dot + 1);
+    return `${quoteIdent(schema)}.${quoteIdent(table)}`;
+  }
+  return `${quoteIdent(fallbackSchema)}.${quoteIdent(tableNameOverride)}`;
+}
+
 function qTable(entity: EntityClass, tableNameOverride?: string): string {
   if (tableNameOverride) {
     const meta = getEntityPersistenceMeta(entity);
-    return `${quoteIdent(meta.tableSchema)}.${quoteIdent(tableNameOverride)}`;
+    return qualifiedTableRef(meta.tableSchema, tableNameOverride);
   }
   return getQualifiedTableName(entity);
 }
