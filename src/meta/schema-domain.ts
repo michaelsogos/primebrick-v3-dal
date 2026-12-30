@@ -61,7 +61,7 @@ const TABLE_IDENT = /^[a-z_][a-z0-9_]*$/;
  * for module/service identity joins — e.g. a schedule resolving its
  * service armer — and `translations` for the governed i18n contract).
  */
-const PLATFORM_SHARED_TABLES = new Set(["user_profiles", "translations", "service_registry"]);
+const PLATFORM_SHARED_TABLES = new Set(["user_profiles", "translations", "service_registry", "machine_profiles"]);
 
 /** Called once by the Dal constructor. Re-calls replace the domain (tests). */
 export function configureSchemaDomain(schemas: string[], sharedTables: string[] = []): SchemaDomain {

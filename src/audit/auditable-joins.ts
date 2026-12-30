@@ -9,6 +9,7 @@
 import type { EntityClass } from "../meta/entity-meta.js";
 import { getEntityPersistenceMeta, getColumnName, getQualifiedTableName } from "../meta/entity-decorators.js";
 import { ServiceRegistryRefEntity } from "../entities/service-registry-ref-entity.js";
+import { MachineProfileRefEntity } from "../entities/machine-profile-ref-entity.js";
 import { Join, field, Project } from "../query/dsl.js";
 import { renderDisplayTemplate } from "../query/display-template.js";
 import { quoteIdent } from "../query/query-builder.js";
@@ -91,10 +92,15 @@ export function buildAuditableJoinsSelective(
      *  actors resolve to the service's `name` and a `service_registry`
      *  lazy-ref target. Absent → display/vocab keep the raw token. */
     serviceEntity?: EntityClass;
+    /** Platform machine-registry ref entity — when present, `machine:<uuid>`
+     *  actors (R3 external-machine grammar) resolve to the machine's `name`
+     *  and a `machine_profile` lazy-ref target. Same lazy-guard mechanics
+     *  as the service rung: disjoint prefixes, zero cost for other actors. */
+    machineEntity?: EntityClass;
   } = {}
 ): ReturnType<typeof Join.on>[] {
   const joins: ReturnType<typeof Join.on>[] = [];
-  const { includeCreator = true, includeUpdater = true, includeDeleter = true, includeCloner = false, serviceEntity } = options;
+  const { includeCreator = true, includeUpdater = true, includeDeleter = true, includeCloner = false, serviceEntity, machineEntity } = options;
   // Service resolution is a correlated scalar subquery, NEVER a join: the
   // registry legitimately carries multiple rows per `code` (re-registration
   // at a new address keeps the old row as offline history — the platform's
@@ -113,6 +119,18 @@ export function buildAuditableJoinsSelective(
     // `system:<code>` convention only — the LIKE guard keeps any other
     // `x:<code>` actor (nats subjects, migration stamps) from false-matching
     // a registry row, exactly like the retired join's CASE guard did.
+    const machineTable = machineEntity !== undefined ? getQualifiedTableName(machineEntity) : undefined;
+    // `machine:<uuid>` resolution — same scalar-subquery doctrine as the
+    // service rung (fanout impossible by construction). The uuid comparison
+    // is TEXT-shaped (`mp."uuid"::text =`): never a cast of the actor
+    // string, so a malformed `machine:not-a-uuid` actor can never throw —
+    // it simply resolves nothing, exactly like an unknown user uuid.
+    const machineNameSql = machineTable !== undefined
+      ? `(SELECT mp."name" FROM ${machineTable} mp WHERE {self}.${colSql} LIKE 'machine:%' AND mp."uuid"::text = split_part({self}.${colSql}, ':', 2) LIMIT 1)`
+      : undefined;
+    const machineMatchSql = machineTable !== undefined
+      ? `{self}.${colSql} LIKE 'machine:%' AND EXISTS(SELECT 1 FROM ${machineTable} mp WHERE mp."uuid"::text = split_part({self}.${colSql}, ':', 2))`
+      : undefined;
     const svcNameSql = svcTable !== undefined
       ? `(SELECT sr."name" FROM ${svcTable} sr WHERE {self}.${colSql} LIKE 'system:%' AND sr."code" = split_part({self}.${colSql}, ':', 2) ORDER BY (sr."status" = 'online') DESC, sr."updated_at" DESC LIMIT 1)`
       : undefined;
@@ -130,23 +148,36 @@ export function buildAuditableJoinsSelective(
           alias,
           display: {
             as: `${col}_name`,
-            sql: svcNameSql !== undefined
-              ? `COALESCE(${userNameSql}, ${svcNameSql})`
-              : userNameSql,
+            sql: (() => {
+              const chain = [userNameSql];
+              if (machineNameSql !== undefined) chain.push(machineNameSql);
+              if (svcNameSql !== undefined) chain.push(svcNameSql);
+              return chain.length > 1 ? `COALESCE(${chain.join(", ")})` : userNameSql;
+            })(),
           },
-          projections: svcMatchSql !== undefined
+          projections: svcMatchSql !== undefined || machineMatchSql !== undefined
             ? [
                 {
                   as: `${col}_ref_entity`,
                   sql:
                     `CASE WHEN ${quoteIdent(alias)}."uuid" IS NOT NULL THEN 'user_profile' ` +
-                    `WHEN ${svcMatchSql} THEN 'service_registry' END`,
+                    (machineMatchSql !== undefined ? `WHEN ${machineMatchSql} THEN 'machine_profile' ` : "") +
+                    (svcMatchSql !== undefined ? `WHEN ${svcMatchSql} THEN 'service_registry' ` : "") +
+                    `END`,
                 },
                 {
                   as: `${col}_ref_key`,
                   sql:
                     `CASE WHEN ${quoteIdent(alias)}."uuid" IS NOT NULL THEN {self}.${colSql} ` +
-                    `WHEN ${svcMatchSql} THEN split_part({self}.${colSql}, ':', 2) END`,
+                    // machine and service share the namespaced-shape
+                    // extraction (strip the `<class>:` prefix) and their
+                    // guards are disjoint prefixes — one OR arm is the
+                    // honest form, never two identical arms.
+                    `WHEN ${[
+                      machineMatchSql !== undefined ? `(${machineMatchSql})` : undefined,
+                      svcMatchSql !== undefined ? `(${svcMatchSql})` : undefined,
+                    ].filter((c): c is string => c !== undefined).join(" OR ")} THEN split_part({self}.${colSql}, ':', 2) ` +
+                    `END`,
                 },
               ]
             : undefined,
@@ -201,6 +232,14 @@ export function buildAuditTrailJoins(
   const svcTable = getQualifiedTableName(ServiceRegistryRefEntity);
   const svcNameSql =
     `(SELECT sr."name" FROM ${svcTable} sr WHERE ${baseTableRef}.${changedByColSql} LIKE 'system:%' AND sr."code" = split_part(${baseTableRef}.${changedByColSql}, ':', 2) ORDER BY (sr."status" = 'online') DESC, sr."updated_at" DESC LIMIT 1)`;
+  // `machine:<uuid>` writers resolve through the platform machine registry —
+  // same scalar-subquery doctrine, text-shaped uuid comparison (never a
+  // cast of the actor string: malformed machine actors resolve nothing,
+  // never throw). Positioned before the service rung in the COALESCE —
+  // the guards are disjoint prefixes, ordering is documentation.
+  const machineTable = getQualifiedTableName(MachineProfileRefEntity);
+  const machineNameSql =
+    `(SELECT mp."name" FROM ${machineTable} mp WHERE ${baseTableRef}.${changedByColSql} LIKE 'machine:%' AND mp."uuid"::text = split_part(${baseTableRef}.${changedByColSql}, ':', 2) LIMIT 1)`;
   return {
     joins: [
       Join.on(
@@ -212,7 +251,7 @@ export function buildAuditTrailJoins(
     ],
     projections: [
       Project.expr(
-        `COALESCE("creator"."display_name", ${svcNameSql}, ${baseTableRef}.${changedByColSql})`,
+        `COALESCE("creator"."display_name", ${machineNameSql}, ${svcNameSql}, ${baseTableRef}.${changedByColSql})`,
         "changed_by_display_name",
       ),
       Project.expr('"creator"."idp_code"', "changed_by_idp_code"),
