@@ -1,7 +1,7 @@
 {
   "name": "@primebrick/dal-pg",
   "version": "3.6.8",
-  "description": "Type-driven PostgreSQL Data Access Layer — metadata-based entity decorators, type-safe Repository, bulk ops with TEMP TABLE strategy. Part of the @primebrick/dal-* family (dal-pg, dal-mssql, dal-mariadb, ...).",
+  "description": "Type-driven PostgreSQL Data Access Layer \u2014 metadata-based entity decorators, type-safe Repository, bulk ops with TEMP TABLE strategy. Part of the @primebrick/dal-* family (dal-pg, dal-mssql, dal-mariadb, ...).",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -59,6 +59,7 @@
   },
   "packageManager": "pnpm@9.15.9",
   "dependencies": {
+    "@opentelemetry/api": "1.9.1",
     "@primebrick/core": "workspace:*",
     "pg": "8.23.1",
     "pg-query-stream": "4.17.1",
