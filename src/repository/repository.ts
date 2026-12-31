@@ -93,6 +93,7 @@ import { assertSecuredUniqueValues } from "../query/secured-uniqueness.js";
 import { FleCustodyNotConfiguredError, FleSubjectRequiredError } from "../crypto/field-key-custody.js";
 import { calculateDelta, calculateDeltaWithForcedFields } from "../audit/delta-calculator.js";
 import { entityApiName } from "../entity/entity-registry.js";
+import { traceQueryable } from "../telemetry/query-tracing.js";
 import { entityEventsEnabled, type EntityEventDraft, type EntityWriteAction } from "../entity/events.js";
 
 /** @internal — structural client/pool surface used by Repository; also used by the deferred-transaction capture layer. */
@@ -523,6 +524,11 @@ export class Repository {
         "Repository construction is internal to dal-pg — use dal.entityService()/dal.tableAuditPort()",
       );
     }
+    // DB-tracing seam (user directive 2026-12-31 — the cascade must reach the
+    // database): every query this repo ever executes traverses the wrapper,
+    // tx-scoped clones included, by construction — never by call-site
+    // discipline. Noop cost when the host process registers no otel pipeline.
+    this.db = traceQueryable(db);
   }
 
   /**
