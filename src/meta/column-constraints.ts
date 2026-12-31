@@ -318,6 +318,23 @@ export function withColumnConstraints<T extends { columns: MetaColumn[]; entity?
             `census/iana vocabularies are closed by definition; drop allow_create`,
         );
       }
+      // Badge invariant (icon-badge extension, user-ratified 2026-12-28):
+      // every declared value must carry at least one of label_key /
+      // label_text / icon — a value with neither renders as nothing, which
+      // is a construction error, never a runtime guess.
+      if (col.badge?.values) {
+        for (const [badgeValue, spec] of Object.entries(col.badge.values)) {
+          const s = spec as { label_key?: unknown; label_text?: unknown; icon?: unknown };
+          const hasLabel = (typeof s.label_key === "string" && s.label_key.length > 0) || (typeof s.label_text === "string" && s.label_text.length > 0);
+          const hasIcon = typeof s.icon === "string" && s.icon.length > 0;
+          if (!hasLabel && !hasIcon) {
+            throw new Error(
+              `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" badge value "${badgeValue}" declares neither a label nor an icon — ` +
+                `at least one of label_key/label_text/icon is mandatory (an empty value would render as nothing)`,
+            );
+          }
+        }
+      }
       if (col.managed !== undefined) {
         throw new Error(
           `withColumnConstraints[${persistence.entityClassName}]: column "${col.key}" authors managed — ` +
