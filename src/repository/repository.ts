@@ -95,6 +95,7 @@ import { calculateDelta, calculateDeltaWithForcedFields } from "../audit/delta-c
 import { entityApiName } from "../entity/entity-registry.js";
 import { traceQueryable } from "../telemetry/query-tracing.js";
 import { entityEventsEnabled, type EntityEventDraft, type EntityWriteAction } from "../entity/events.js";
+import { reportAuditFailure } from "./audit-failure-reporter.js";
 
 /** @internal — structural client/pool surface used by Repository; also used by the deferred-transaction capture layer. */
 export type Queryable = Pick<Pool, "query"> | Pick<PoolClient, "query">;
@@ -2470,7 +2471,16 @@ SELECT ins.* FROM ins WHERE NOT EXISTS (SELECT 1 FROM raised)`;
         version: 1n,
         changedBy: actor,
         delta,
-      }).catch((err) => (options.logger ?? noopLogger).error("[DAL Audit Error]", err));
+      }).catch((err) => {
+        (options.logger ?? noopLogger).error("[DAL Audit Error]", err);
+        reportAuditFailure({
+          tableSchema: meta.tableSchema,
+          tableName: meta.tableName,
+          entityClassName: meta.entityClassName,
+          action: AuditAction.INSERT,
+          error: err,
+        });
+      });
     }
 
     if (insertedRecord && pk) {
@@ -3907,7 +3917,16 @@ SELECT * FROM upd`;
         version: newVersion,
         changedBy: actor,
         delta,
-      }).catch((err) => (options.logger ?? noopLogger).error("[DAL Audit Error]", err));
+      }).catch((err) => {
+        (options.logger ?? noopLogger).error("[DAL Audit Error]", err);
+        reportAuditFailure({
+          tableSchema: meta.tableSchema,
+          tableName: meta.tableName,
+          entityClassName: meta.entityClassName,
+          action: AuditAction.UPDATE,
+          error: err,
+        });
+      });
     }
 
     {
@@ -4077,7 +4096,16 @@ SELECT * FROM w`;
         version: newVersion,
         changedBy: actor,
         delta,
-      }).catch((err) => (options.logger ?? noopLogger).error("[DAL Audit Error]", err));
+      }).catch((err) => {
+        (options.logger ?? noopLogger).error("[DAL Audit Error]", err);
+        reportAuditFailure({
+          tableSchema: meta.tableSchema,
+          tableName: meta.tableName,
+          entityClassName: meta.entityClassName,
+          action: AuditAction.SOFT_DELETE,
+          error: err,
+        });
+      });
     }
 
     {
@@ -4247,7 +4275,16 @@ SELECT * FROM w`;
         version: newVersion,
         changedBy: actor,
         delta,
-      }).catch((err) => (options.logger ?? noopLogger).error("[DAL Audit Error]", err));
+      }).catch((err) => {
+        (options.logger ?? noopLogger).error("[DAL Audit Error]", err);
+        reportAuditFailure({
+          tableSchema: meta.tableSchema,
+          tableName: meta.tableName,
+          entityClassName: meta.entityClassName,
+          action: AuditAction.RESTORE,
+          error: err,
+        });
+      });
     }
 
     {
@@ -4387,7 +4424,16 @@ SELECT * FROM w`;
         version: oldVersion,
         changedBy: actor,
         delta,
-      }).catch((err) => (options.logger ?? noopLogger).error("[DAL Audit Error]", err));
+      }).catch((err) => {
+        (options.logger ?? noopLogger).error("[DAL Audit Error]", err);
+        reportAuditFailure({
+          tableSchema: meta.tableSchema,
+          tableName: meta.tableName,
+          entityClassName: meta.entityClassName,
+          action: AuditAction.HARD_DELETE,
+          error: err,
+        });
+      });
     }
 
     {
@@ -4632,7 +4678,16 @@ SELECT * FROM w`;
         version: 1n,
         changedBy: actor,
         delta,
-      }).catch((err) => (options.logger ?? noopLogger).error("[DAL Audit Error]", err));
+      }).catch((err) => {
+        (options.logger ?? noopLogger).error("[DAL Audit Error]", err);
+        reportAuditFailure({
+          tableSchema: meta.tableSchema,
+          tableName: meta.tableName,
+          entityClassName: meta.entityClassName,
+          action: AuditAction.CLONE,
+          error: err,
+        });
+      });
     }
 
     this.emitEntityEvent(entity, meta, options, {

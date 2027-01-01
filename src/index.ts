@@ -181,6 +181,13 @@ export { createStream } from "./query/streaming.js";
 
 // Repository
 export { Repository } from "./repository/repository.js";
+export {
+  setAuditFailureReporter,
+  reportAuditFailure,
+  AUDIT_FAILURE_THROTTLE_WINDOW_MS,
+  type AuditFailureReport,
+  type AuditFailureReporter,
+} from "./repository/audit-failure-reporter.js";
 // runInTransaction removed — it handed out a raw PoolClient. Transactions go
 // through `dal.transaction(txRepo => …)` (tx-scoped Repository) or
 // `dal.beginTransaction()` (single-statement CTE).
